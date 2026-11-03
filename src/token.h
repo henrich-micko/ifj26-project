@@ -46,13 +46,14 @@ typedef enum {
     TOK_EQ,          // ==
     TOK_NEQ,         // !=
 
-    TOK_LBRAC,       // (
-    TOK_RBRAC,       // )
+    TOK_LPAREN,      // (
+    TOK_RPAREN,      // )
     TOK_COMMA,       // ,
     TOK_COLON,       // :
     TOK_SEMICOLON,   // ;
     TOK_DOT,         // .
-    TOK_AT           // @
+    TOK_AT,          // @
+    TOK_UNDERSCORE   // _
 } TokenType;
 
 // Position in source
@@ -67,7 +68,10 @@ typedef struct {
     SourcePos  pos;        // position where the token starts in source
     int64_t    int_val;    // value for TOK_INT_LIT
     double     double_val; // value for TOK_DOUBLE_LIT
-    char      *str_val;    // text for TOK_IDENTIFIER and TOK_STRING_LIT
+    char      *str_val;    // text for TOK_IDENTIFIER and TOK_STRING_LIT, malloc by lexer, freed by token_free(); otherwise NULL
 } Token;
+
+// Frees str_val of token call once for every token from lexer
+void token_free(Token *tok);
 
 #endif
