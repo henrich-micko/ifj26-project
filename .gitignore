@@ -1,0 +1,6 @@
+build/
+ifj26_compiler
+*.o
+*.out
+test
+.DS_Store
