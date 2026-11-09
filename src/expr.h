@@ -7,4 +7,3 @@ typedef struct parser parser;
 node *parse_expression(parser *p);
 
 #endif
-
