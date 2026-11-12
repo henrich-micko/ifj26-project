@@ -1,7 +1,7 @@
 /*
- * IFJ26 compiler, team xmickoh00
+ * IFJ26 compiler, team xsestas00
  * error.h: deklaracia funkcie error_exit a navratovych kodov
- * Authors: xmickoh00 (Henrich Mičko)
+ * Authors: xmickoh00 (Henrich Mičko), xsestas00 (Šimon Šesták)
  */
 
 #ifndef ERROR_H

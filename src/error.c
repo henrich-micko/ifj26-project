@@ -1,7 +1,7 @@
 /*
- * IFJ26 compiler, team xmickoh00
+ * IFJ26 compiler, team xsestas00
  * error.c: implementacia funkcie error_exit, vypis chyby na stderr a ukoncenie
- * Authors: xmickoh00 (Henrich Mičko)
+ * Authors: xmickoh00 (Henrich Mičko), xsestas00 (Šimon Šesták)
  */
 
 #include <stdio.h>
