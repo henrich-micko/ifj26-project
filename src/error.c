@@ -12,16 +12,26 @@
 // Returns a message for a given error code
 static const char *get_error_message(const ErrorCode code) {
     switch (code) {
-        case ERR_LEXICAL: return "lexical error";
-        case ERR_SYNTAX: return "syntax error";
-        case ERR_UNDEFINED: return "undefined function, variable or type (or missing @main)";
-        case ERR_REDEFINITION: return "illegal redefinition of function, variable or type";
-        case ERR_PARAMS: return "wrong argument count/type (or disallowed @main parameters)";
-        case ERR_TYPE: return "type compatibility or inference error";
-        case ERR_IMMUTABLE: return "write to immutable variable or function parameter";
-        case ERR_SEMANTIC: return "semantic error";
-        case ERR_INTERNAL: return "internal compiler error";
-        default: return "unknown error";
+    case ERR_LEXICAL:
+        return "lexical error";
+    case ERR_SYNTAX:
+        return "syntax error";
+    case ERR_UNDEFINED:
+        return "undefined function, variable or type (or missing @main)";
+    case ERR_REDEFINITION:
+        return "illegal redefinition of function, variable or type";
+    case ERR_PARAMS:
+        return "wrong argument count/type (or disallowed @main parameters)";
+    case ERR_TYPE:
+        return "type compatibility or inference error";
+    case ERR_IMMUTABLE:
+        return "write to immutable variable or function parameter";
+    case ERR_SEMANTIC:
+        return "semantic error";
+    case ERR_INTERNAL:
+        return "internal compiler error";
+    default:
+        return "unknown error";
     }
 }
 
