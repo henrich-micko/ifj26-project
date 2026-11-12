@@ -19,7 +19,7 @@ typedef enum {
     ERR_INTERNAL = 99  // internal compiler error, unaffected by input program
 } ErrorCode;
 
-// Prints and error to stderr and exit the translator with exit code.
-void error_exit(ErrorCode code, int line, int col);
+// Prints an error to stderr and exits the translator with an exit code.
+_Noreturn void error_exit(ErrorCode code, int line, int col);
 
 #endif

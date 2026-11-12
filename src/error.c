@@ -25,7 +25,7 @@ static const char *get_error_message(const ErrorCode code) {
     }
 }
 
-void error_exit(const ErrorCode code, const int line, const int col) {
+_Noreturn void error_exit(const ErrorCode code, const int line, const int col) {
     if (line > 0) {
         fprintf(stderr, "error: %s at line %d, column %d (code %d)\n", get_error_message(code), line, col, code);
     } else {
