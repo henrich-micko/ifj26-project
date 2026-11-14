@@ -12,7 +12,8 @@
 
 static node *alloc_node(node_kind kind, int line, int col) {
     node *n = calloc(1, sizeof(node));
-    if (!n) error_exit(ERR_INTERNAL, line, col);
+    if (!n)
+        error_exit(ERR_INTERNAL, line, col);
     n->kind = kind;
     n->line = line;
     n->col = col;
@@ -22,7 +23,8 @@ static node *alloc_node(node_kind kind, int line, int col) {
 static char *copy_str(const char *s, int line, int col) {
     size_t len = strlen(s) + 1;
     char *p = malloc(len);
-    if (!p) error_exit(ERR_INTERNAL, line, col);
+    if (!p)
+        error_exit(ERR_INTERNAL, line, col);
     memcpy(p, s, len);
     return p;
 }
@@ -122,8 +124,8 @@ node *node_new_unit(int line, int col) {
     return alloc_node(NODE_UNIT, line, col);
 }
 
-node *node_new_func(const char *name, param *params, int param_count, TokenType ret_type,
-                    node *body, int is_main, int line, int col) {
+node *node_new_func(const char *name, param *params, int param_count, TokenType ret_type, node *body, int is_main,
+                    int line, int col) {
     node *n = alloc_node(NODE_FUNC, line, col);
     n->u.func.name = copy_str(name, line, col);
     n->u.func.params = params;
@@ -142,20 +144,23 @@ node *node_new_program(node **funcs, int count, int line, int col) {
 }
 
 void node_free(node *n) {
-    if (!n) return;
+    if (!n)
+        return;
     switch (n->kind) {
     case NODE_INT:
     case NODE_DOUBLE:
     case NODE_UNIT:
         break;
     case NODE_FUNC:
-        for (int i = 0; i < n->u.func.param_count; i++) free(n->u.func.params[i].name);
+        for (int i = 0; i < n->u.func.param_count; i++)
+            free(n->u.func.params[i].name);
         free(n->u.func.params);
         free(n->u.func.name);
         node_free(n->u.func.body);
         break;
     case NODE_PROGRAM:
-        for (int i = 0; i < n->u.program.count; i++) node_free(n->u.program.funcs[i]);
+        for (int i = 0; i < n->u.program.count; i++)
+            node_free(n->u.program.funcs[i]);
         free(n->u.program.funcs);
         break;
     case NODE_STRING:
@@ -172,12 +177,14 @@ void node_free(node *n) {
         node_free(n->u.unary.operand);
         break;
     case NODE_CALL:
-        for (int i = 0; i < n->u.call.argc; i++) node_free(n->u.call.args[i]);
+        for (int i = 0; i < n->u.call.argc; i++)
+            node_free(n->u.call.args[i]);
         free(n->u.call.args);
         free(n->u.call.name);
         break;
     case NODE_BLOCK:
-        for (int i = 0; i < n->u.block.count; i++) node_free(n->u.block.stmts[i]);
+        for (int i = 0; i < n->u.block.count; i++)
+            node_free(n->u.block.stmts[i]);
         free(n->u.block.stmts);
         break;
     case NODE_VAL:

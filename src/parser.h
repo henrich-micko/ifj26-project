@@ -1,0 +1,14 @@
+#ifndef PARSER_H
+#define PARSER_H
+
+#include "token.h"
+
+typedef struct parser parser;
+
+struct parser {
+    Token *tokens; // token array
+    int ntoks;     // number of tokens
+    int pos;       // index of the current token
+};
+
+#endif
