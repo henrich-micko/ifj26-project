@@ -1,6 +1,6 @@
 /*
  * IFJ26 compiler, team xsestas00
- * ast.h: abstract syntax tree (one node type for statements and expressions)
+ * ast.h: abstract syntax tree
  * Author: xdrtild00 (Daniel Drtil)
  */
 
@@ -43,22 +43,66 @@ struct node {
     int line;       // position in source (starting from 1)
     int col;
     union {
-        struct { int64_t value; } int_lit;                    // NODE_INT
-        struct { double value; } double_lit;                  // NODE_DOUBLE
-        struct { char *value; } string_lit;                   // NODE_STRING
-        struct { char *name; } ident;                         // NODE_IDENT
-        struct { node *left, *right; TokenType op; } binary;  // NODE_BINARY
-        struct { node *operand; TokenType op; } unary;        // NODE_UNARY
-        struct { char *name; node **args; int argc; } call;   // NODE_CALL
-        struct { node **stmts; int count; } block;            // NODE_BLOCK
-        struct { char *name; int is_mutable; TokenType type; node *init; } val; // NODE_VAL (type TOK_EOF = not given)
-        struct { char *name; node *value; } assign;           // NODE_ASSIGN
-        struct { node *cond, *then_branch, *else_branch; } if_stmt; // else_branch NULL if no else
-        struct { node *cond, *body; } while_stmt;             // NODE_WHILE
-        struct { node *value; } ret;                          // NODE_RETURN (value NULL = bare return)
-        struct { char *name; param *params; int param_count;
-                 TokenType ret_type; node *body; int is_main; } func; // NODE_FUNC (ret_type TOK_EOF = not given; body is a node, NODE_BLOCK or single expression)
-        struct { node **funcs; int count; } program;          // NODE_PROGRAM (NODE_FUNC items)
+        struct {
+            int64_t value;
+        } int_lit; // NODE_INT
+        struct {
+            double value;
+        } double_lit; // NODE_DOUBLE
+        struct {
+            char *value;
+        } string_lit; // NODE_STRING
+        struct {
+            char *name;
+        } ident; // NODE_IDENT
+        struct {
+            node *left, *right;
+            TokenType op;
+        } binary; // NODE_BINARY
+        struct {
+            node *operand;
+            TokenType op;
+        } unary; // NODE_UNARY
+        struct {
+            char *name;
+            node **args;
+            int argc;
+        } call; // NODE_CALL
+        struct {
+            node **stmts;
+            int count;
+        } block; // NODE_BLOCK
+        struct {
+            char *name;
+            int is_mutable;
+            TokenType type;
+            node *init;
+        } val; // NODE_VAL (type TOK_EOF = not given)
+        struct {
+            char *name;
+            node *value;
+        } assign; // NODE_ASSIGN
+        struct {
+            node *cond, *then_branch, *else_branch;
+        } if_stmt; // else_branch NULL if no else
+        struct {
+            node *cond, *body;
+        } while_stmt; // NODE_WHILE
+        struct {
+            node *value;
+        } ret; // NODE_RETURN (value NULL = bare return)
+        struct {
+            char *name;
+            param *params;
+            int param_count;
+            TokenType ret_type;
+            node *body;
+            int is_main;
+        } func; // NODE_FUNC (ret_type TOK_EOF = not given; body is a node, NODE_BLOCK or single expression)
+        struct {
+            node **funcs;
+            int count;
+        } program; // NODE_PROGRAM (NODE_FUNC items)
     } u;
 };
 
@@ -79,8 +123,8 @@ node *node_new_return(node *value, int line, int col);
 
 node *node_new_unit(int line, int col);
 // params array (malloc-ed) and its names are owned by the node.
-node *node_new_func(const char *name, param *params, int param_count, TokenType ret_type,
-                    node *body, int is_main, int line, int col);
+node *node_new_func(const char *name, param *params, int param_count, TokenType ret_type, node *body, int is_main,
+                    int line, int col);
 node *node_new_program(node **funcs, int count, int line, int col);
 
 // Recursively frees the node, its children and its strings. NULL is allowed.
