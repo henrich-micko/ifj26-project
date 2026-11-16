@@ -3,6 +3,7 @@
 
 #include "token.h"
 
+typedef struct node node;
 typedef struct parser parser;
 
 struct parser {
@@ -10,5 +11,7 @@ struct parser {
     int ntoks;     // number of tokens
     int pos;       // index of the current token
 };
+
+node *parse_program(parser *p);
 
 #endif
