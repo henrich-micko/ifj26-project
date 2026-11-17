@@ -247,27 +247,135 @@ static node *parse_block(parser *p) {
 }
 
 static node *parse_if(parser *p) {
-    Token tok = peek(p);
-    // TODO
-    error_exit(ERR_INTERNAL, tok.pos.line, tok.pos.column);
+    Token if_tok = expect(p, TOK_KW_IF);
+    node *cond = parse_expression(p);
+    expect(p, TOK_KW_THEN);
+    expect(p, TOK_EOL);
+    expect(p, TOK_INDENT);
+    node *then_branch = parse_block(p);
+    expect(p, TOK_DEDENT);
+
+    skip_eol(p);
+    expect(p, TOK_KW_ELSE);
+    expect(p, TOK_EOL);
+    expect(p, TOK_INDENT);
+    node *else_branch = parse_block(p);
+    expect(p, TOK_DEDENT);
+
+    return node_new_if(cond, then_branch, else_branch, if_tok.pos.line, if_tok.pos.column);
 }
 
 static node *parse_while(parser *p) {
+    Token while_tok = expect(p, TOK_KW_WHILE);
+    node *cond = parse_expression(p);
+    expect(p, TOK_KW_DO);
+    expect(p, TOK_EOL);
+    expect(p, TOK_INDENT);
+    node *body = parse_block(p);
+    expect(p, TOK_DEDENT);
+
+    return node_new_while(cond, body, while_tok.pos.line, while_tok.pos.column);
+}
+
+static node *parse_term(parser *p) {
     Token tok = peek(p);
-    // TODO
-    error_exit(ERR_INTERNAL, tok.pos.line, tok.pos.column);
+    switch (tok.type) {
+    case TOK_IDENTIFIER:
+        advance(p);
+        return node_new_ident(tok.str_val, tok.pos.line, tok.pos.column);
+    case TOK_INT_LIT:
+        advance(p);
+        return node_new_int(tok.int_val, tok.pos.line, tok.pos.column);
+    case TOK_DOUBLE_LIT:
+        advance(p);
+        return node_new_double(tok.double_val, tok.pos.line, tok.pos.column);
+    case TOK_STRING_LIT:
+        advance(p);
+        return node_new_string(tok.str_val, tok.pos.line, tok.pos.column);
+    case TOK_LPAREN:
+        advance(p);
+        expect(p, TOK_RPAREN);
+        return node_new_unit(tok.pos.line, tok.pos.column);
+    default:
+        syntax_error(tok);
+    }
+}
+
+static node *parse_call(parser *p) {
+    Token name_tok = expect(p, TOK_IDENTIFIER);
+    expect(p, TOK_LPAREN);
+
+    int cap = 0;
+    int argc = 0;
+    node **args = NULL;
+
+    if (!check(p, TOK_RPAREN)) {
+        for (;;) {
+            node *arg = parse_term(p);
+            if (argc >= cap) {
+                cap = cap == 0 ? 4 : cap * 2;
+                node **tmp = realloc(args, (size_t)cap * sizeof(node *));
+                if (!tmp) {
+                    error_exit(ERR_INTERNAL, arg->line, arg->col);
+                }
+                args = tmp;
+            }
+            args[argc++] = arg;
+
+            if (!match(p, TOK_COMMA)) {
+                break;
+            }
+            if (check(p, TOK_RPAREN)) {
+                break;
+            }
+        }
+    }
+
+    expect(p, TOK_RPAREN);
+    return node_new_call(name_tok.str_val, args, argc, name_tok.pos.line, name_tok.pos.column);
 }
 
 static node *parse_simple_stmt(parser *p) {
     Token tok = peek(p);
-    // TODO
-    error_exit(ERR_INTERNAL, tok.pos.line, tok.pos.column);
-}
 
-static node *parse_call(parser *p) {
-    Token tok = peek(p);
-    // TODO
-    error_exit(ERR_INTERNAL, tok.pos.line, tok.pos.column);
+    if (tok.type == TOK_KW_VAL || tok.type == TOK_KW_VAR) {
+        advance(p);
+        int is_mutable = (tok.type == TOK_KW_VAR);
+        Token name_tok = expect(p, TOK_IDENTIFIER);
+
+        TokenType type = TOK_EOF;
+        if (match(p, TOK_COLON)) {
+            type = parse_type(p);
+        }
+
+        expect(p, TOK_ASSIGN);
+        node *init = parse_expr_or_call(p);
+        return node_new_val(name_tok.str_val, is_mutable, type, init, tok.pos.line, tok.pos.column);
+    }
+
+    if (match(p, TOK_KW_RETURN)) {
+        node *val = NULL;
+        if (!check(p, TOK_EOL) && !check(p, TOK_SEMICOLON) && !check(p, TOK_DEDENT) &&
+            !check(p, TOK_EOF)) {
+            val = parse_expr_or_call(p);
+        }
+        return node_new_return(val, tok.pos.line, tok.pos.column);
+    }
+
+    if (tok.type == TOK_IDENTIFIER) {
+        Token next = peek_next(p);
+        if (next.type == TOK_ASSIGN) {
+            advance(p);
+            expect(p, TOK_ASSIGN);
+            node *val = parse_expr_or_call(p);
+            return node_new_assign(tok.str_val, val, tok.pos.line, tok.pos.column);
+        }
+        if (next.type == TOK_LPAREN) {
+            return parse_call(p);
+        }
+    }
+
+    return parse_expression(p);
 }
 
 static node *parse_expr_or_call(parser *p) {
