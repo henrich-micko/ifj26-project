@@ -1,3 +1,9 @@
+/*
+ * IFJ26 compiler, team xsestas00
+ * token.h: definicia funkcii a typov tokenov
+ * Author: xlastit00 (Tomáš Laštík)
+ */
+
 #ifndef TOKEN_H
 #define TOKEN_H
 
@@ -70,6 +76,12 @@ typedef struct {
     double double_val; // value for TOK_DOUBLE_LIT
     char *str_val; // text for TOK_IDENTIFIER and TOK_STRING_LIT, malloc by lexer, freed by token_free(); otherwise NULL
 } Token;
+
+// Return keyword token type or TOK_IDENTIFIER if s is not keyword
+TokenType token_keyword_lookup(const char *s);
+
+// Return name of token type as string for debugging, error messages
+const char *token_type_name(TokenType type);
 
 // Frees str_val of token call once for every token from lexer
 void token_free(Token *tok);

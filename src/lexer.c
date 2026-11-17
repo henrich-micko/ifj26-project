@@ -1,0 +1,580 @@
+/*
+ * IFJ26 compiler, team xsestas00
+ * lexer.c: implementacia lexeru pomocou deterministickeho konecneho automatu 
+ * Author: xlastit00 (Tomáš Laštík)
+ */
+
+#include "lexer.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// states
+typedef enum {
+    ST_START,
+    ST_IDENT,
+    ST_INT,
+    ST_INT_DOT,
+    ST_DOT,
+    ST_FRAC,
+    ST_EXP_START,
+    ST_EXP_SIGN,
+    ST_EXP,
+    ST_STR_OPEN,
+    ST_STR_QQ,
+    ST_STR,
+    ST_STR_ESC,
+    ST_ML,
+    ST_ML_Q1,
+    ST_ML_Q2,
+    ST_LT,
+    ST_GT,
+    ST_ASSIGN,
+    ST_EXCL,
+    ST_SLASH,
+    ST_LINE_COMMENT,
+    ST_BLOCK,
+    ST_BLOCK_SLASH,
+    ST_BLOCK_STAR
+} State;
+
+static void out_of_memory(void) {
+    fprintf(stderr, "internal error: out of memory\n");
+    exit(99);
+}
+
+void lexer_init(Lexer *lex, FILE *input) {
+    lex->input = input;
+    lex->line = 1;
+    lex->column = 1;
+    lex->last_line_end_column = 1;
+    lex->lexeme = NULL;
+    lex->lexeme_len = 0;
+    lex->lexeme_cap = 0;
+    lex->after_eol = 1;
+    lex->paren_depth = 0;
+}
+
+void lexer_destroy(Lexer *lex) {
+    free(lex->lexeme);
+    lex->lexeme = NULL;
+}
+
+// read one character and update line and column
+static int next_char(Lexer *lex) {
+    int c = fgetc(lex->input);
+    if (c == '\n') {
+        lex->line++;
+        lex->last_line_end_column = lex->column;
+        lex->column = 1;
+    } else if (c != EOF) {
+        lex->column++;
+    }
+    return c;
+}
+
+// return character back to stdin, used for lookahead
+static void unread_char(Lexer *lex, int c) {
+    if (c == EOF) {
+        return;
+    }
+    ungetc(c, lex->input);
+    if (c == '\n') {
+        lex->line--;
+        lex->column = lex->last_line_end_column;
+    } else {
+        lex->column--;
+    }
+}
+
+static int is_letter(int c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static int is_digit(int c) {
+    return c >= '0' && c <= '9';
+}
+
+// create token with position and type
+static Token make_token(TokenType type, int line, int column) {
+    Token t = {0};
+    t.type = type;
+    t.pos.line = line;
+    t.pos.column = column;
+    return t;
+}
+
+static void lexeme_reset(Lexer *lex) {
+    lex->lexeme_len = 0;
+    if (lex->lexeme != NULL) {
+        lex->lexeme[0] = '\0';
+    }
+}
+
+static void lexeme_add(Lexer *lex, char c) {
+    if (lex->lexeme_len + 2 > lex->lexeme_cap) {
+        size_t new_cap = lex->lexeme_cap == 0 ? 16 : lex->lexeme_cap * 2;
+        char *p = realloc(lex->lexeme, new_cap);
+        if (p == NULL) {
+            out_of_memory();
+        }
+        lex->lexeme = p;
+        lex->lexeme_cap = new_cap;
+    }
+    lex->lexeme[lex->lexeme_len++] = c;
+    lex->lexeme[lex->lexeme_len] = '\0';
+}
+
+// skip '_' and return next character, used inside numbers, caller check for digit
+static int skip_underscores(Lexer *lex) {
+    int c;
+    do {
+        c = next_char(lex);
+    } while (c == '_');
+    return c;
+}
+
+// final of every double
+// optional suffix 'd' or 'D' other characters are returned to input
+static Token finish_double(Lexer *lex, int c, int line, int column) {
+    if (c != 'd' && c != 'D') {
+        unread_char(lex, c);
+    }
+    Token t = make_token(TOK_DOUBLE_LIT, line, column);
+    t.double_val = strtod(lex->lexeme, NULL); // lexeme can be "3.14e-1" but no '_'
+    return t;
+}
+
+// final of every string, token get it own copy of lexeme
+static Token make_string_token(Lexer *lex, int line, int column) {
+    Token t = make_token(TOK_STRING_LIT, line, column);
+    t.str_val = malloc(lex->lexeme_len + 1);
+    if (t.str_val == NULL) {
+        out_of_memory();
+    }
+    if (lex->lexeme_len > 0) {
+        memcpy(t.str_val, lex->lexeme, lex->lexeme_len);
+    }
+    t.str_val[lex->lexeme_len] = '\0'; // work with empty string
+    return t;
+}
+
+// finite state machine, return token
+static Token read_token(Lexer *lex) {
+    State state = ST_START;
+    int line = 0;
+    int column = 0;
+    int comment_depth = 0;
+    int comment_has_newline = 0;
+
+    lexeme_reset(lex);
+
+    for (;;) {
+        int c = next_char(lex);
+
+        switch (state) {
+        case ST_START:
+            // whitespace, back to start
+            if (c == ' ' || c == '\t' || c == '\r') {
+                break;
+            }
+
+            // position of start of lexeme
+            line = lex->line;
+            column = (c == EOF) ? lex->column : lex->column - 1;
+
+            if (c == '\n') {
+                if (lex->paren_depth > 0) {
+                    break;
+                }
+                if (lex->after_eol) {
+                    break;
+                }
+                return make_token(TOK_EOL, lex->line - 1, lex->last_line_end_column);
+            }
+
+            if (c == EOF) {
+                if (!lex->after_eol && lex->paren_depth == 0) {
+                    return make_token(TOK_EOL, line, column);
+                }
+                return make_token(TOK_EOF, line, column);
+            }
+
+            if (is_letter(c) || c == '_') {
+                lexeme_add(lex, (char)c);
+                state = ST_IDENT;
+                break;
+            }
+
+            if (is_digit(c)) {
+                lexeme_add(lex, (char)c);
+                state = ST_INT;
+                break;
+            }
+
+            // final states directly by one character
+            switch (c) {
+            case '(':
+                lex->paren_depth++;
+                return make_token(TOK_LPAREN, line, column);
+            case ')':
+                if (lex->paren_depth > 0) {
+                    lex->paren_depth--;
+                }
+                return make_token(TOK_RPAREN, line, column);
+
+            case ',':
+                return make_token(TOK_COMMA, line, column);
+            case ':':
+                return make_token(TOK_COLON, line, column);
+            case ';':
+                return make_token(TOK_SEMICOLON, line, column);
+            case '@':
+                return make_token(TOK_AT, line, column);
+            case '+':
+                return make_token(TOK_PLUS, line, column);
+            case '-':
+                return make_token(TOK_MINUS, line, column);
+            case '*':
+                return make_token(TOK_MUL, line, column);
+
+            // these need lookahead
+            case '"':
+                state = ST_STR_OPEN;
+                break;
+            case '.':
+                state = ST_DOT;
+                break;
+            case '/':
+                state = ST_SLASH;
+                break;
+            case '<':
+                state = ST_LT;
+                break;
+            case '>':
+                state = ST_GT;
+                break;
+            case '=':
+                state = ST_ASSIGN;
+                break;
+            case '!':
+                state = ST_EXCL;
+                break;
+
+            default:
+                return make_token(TOK_ERROR, line, column);
+            }
+            break;
+
+        case ST_IDENT:
+            if (is_letter(c) || is_digit(c) || c == '_') {
+                lexeme_add(lex, (char)c);
+                break;
+            }
+            unread_char(lex, c); // character not part of lexeme
+            if (strcmp(lex->lexeme, "_") == 0) {
+                return make_token(TOK_UNDERSCORE, line, column);
+            }
+            {
+                TokenType kw = token_keyword_lookup(lex->lexeme);
+                if (kw != TOK_IDENTIFIER) {
+                    return make_token(kw, line, column);
+                }
+            }
+            {
+                Token t = make_token(TOK_IDENTIFIER, line, column);
+                t.str_val = malloc(lex->lexeme_len + 1);
+                if (t.str_val == NULL) {
+                    out_of_memory();
+                }
+                strcpy(t.str_val, lex->lexeme);
+                return t;
+            }
+
+        case ST_INT:
+            if (c == '_') {
+                c = skip_underscores(lex);
+                if (!is_digit(c)) { // "1_" or "1_x" is not valid
+                    return make_token(TOK_ERROR, line, column);
+                }
+            }
+            if (is_digit(c)) {
+                lexeme_add(lex, (char)c);
+                break;
+            }
+            if (c == '.') {
+                state = ST_INT_DOT;
+                break;
+            }
+            if (c == 'e' || c == 'E') {
+                lexeme_add(lex, 'e');
+                state = ST_EXP_START;
+                break;
+            }
+            unread_char(lex, c);
+            // cannot start with 0 ("01") except for "0"
+            if (lex->lexeme_len > 1 && lex->lexeme[0] == '0') {
+                return make_token(TOK_ERROR, line, column);
+            }
+            {
+                Token t = make_token(TOK_INT_LIT, line, column);
+                t.int_val = strtoll(lex->lexeme, NULL, 10);
+                return t;
+            }
+
+        case ST_INT_DOT:
+            // int with . must follow digit
+            if (is_digit(c)) {
+                lexeme_add(lex, '.');
+                lexeme_add(lex, (char)c);
+                state = ST_FRAC;
+                break;
+            }
+            return make_token(TOK_ERROR, line, column);
+
+        case ST_DOT:
+            // . digit is double, . alone is TOK_DOT
+            if (is_digit(c)) {
+                lexeme_add(lex, '.');
+                lexeme_add(lex, (char)c);
+                state = ST_FRAC;
+                break;
+            }
+            unread_char(lex, c);
+            return make_token(TOK_DOT, line, column);
+
+        case ST_FRAC:
+            if (c == '_') {
+                c = skip_underscores(lex);
+                if (!is_digit(c)) {
+                    return make_token(TOK_ERROR, line, column);
+                }
+            }
+            if (is_digit(c)) {
+                lexeme_add(lex, (char)c);
+                break;
+            }
+            if (c == 'e' || c == 'E') {
+                lexeme_add(lex, 'e');
+                state = ST_EXP_START;
+                break;
+            }
+            return finish_double(lex, c, line, column);
+
+        case ST_EXP_START:
+            if (c == '+' || c == '-') {
+                lexeme_add(lex, (char)c);
+                state = ST_EXP_SIGN;
+                break;
+            }
+            if (is_digit(c)) {
+                lexeme_add(lex, (char)c);
+                state = ST_EXP;
+                break;
+            }
+            return make_token(TOK_ERROR, line, column);
+
+        case ST_EXP_SIGN:
+            if (is_digit(c)) {
+                lexeme_add(lex, (char)c);
+                state = ST_EXP;
+                break;
+            }
+            return make_token(TOK_ERROR, line, column);
+
+        case ST_EXP:
+            if (c == '_') {
+                c = skip_underscores(lex);
+                if (!is_digit(c)) {
+                    return make_token(TOK_ERROR, line, column);
+                }
+            }
+            if (is_digit(c)) {
+                lexeme_add(lex, (char)c);
+                break;
+            }
+            return finish_double(lex, c, line, column);
+
+        case ST_STR_OPEN:
+            if (c == '"') {
+                state = ST_STR_QQ;
+                break;
+            }
+            unread_char(lex, c);
+            state = ST_STR;
+            break;
+
+        case ST_STR_QQ:
+            if (c == '"') { // """ is multi line string
+                state = ST_ML;
+                break;
+            }
+            unread_char(lex, c); // "" is empty string
+            return make_string_token(lex, line, column);
+
+        case ST_STR:
+            if (c == EOF || c == '\n') { // unterminated
+                return make_token(TOK_ERROR, line, column);
+            }
+            if (c == '"') { // closing
+                return make_string_token(lex, line, column);
+            }
+            if (c == '\\') {
+                state = ST_STR_ESC;
+                break;
+            }
+            lexeme_add(lex, (char)c);
+            break;
+
+        case ST_STR_ESC:
+            switch (c) {
+            case '\\':
+                lexeme_add(lex, '\\');
+                break;
+            case '"':
+                lexeme_add(lex, '"');
+                break;
+            case 'n':
+                lexeme_add(lex, '\n');
+                break;
+            case 'r':
+                lexeme_add(lex, '\r');
+                break;
+            case 't':
+                lexeme_add(lex, '\t');
+                break;
+            default:
+                return make_token(TOK_ERROR, line, column);
+            }
+            state = ST_STR;
+            break;
+
+        case ST_ML:
+            if (c == EOF) { // unterminated
+                return make_token(TOK_ERROR, line, column);
+            }
+            if (c == '"') {
+                state = ST_ML_Q1;
+                break;
+            }
+            lexeme_add(lex, (char)c);
+            break;
+
+        case ST_ML_Q1:
+            if (c == '"') {
+                state = ST_ML_Q2;
+                break;
+            }
+            lexeme_add(lex, '"');
+            unread_char(lex, c);
+            state = ST_ML;
+            break;
+
+        case ST_ML_Q2:
+            if (c == '"') { // closing
+                return make_string_token(lex, line, column);
+            }
+            lexeme_add(lex, '"');
+            lexeme_add(lex, '"');
+            unread_char(lex, c);
+            state = ST_ML;
+            break;
+
+        case ST_LT:
+            if (c == '=') {
+                return make_token(TOK_LE, line, column);
+            }
+            unread_char(lex, c);
+            return make_token(TOK_LT, line, column);
+
+        case ST_GT:
+            if (c == '=') {
+                return make_token(TOK_GE, line, column);
+            }
+            unread_char(lex, c);
+            return make_token(TOK_GT, line, column);
+
+        case ST_ASSIGN:
+            if (c == '=') {
+                return make_token(TOK_EQ, line, column);
+            }
+            unread_char(lex, c);
+            return make_token(TOK_ASSIGN, line, column);
+
+        case ST_EXCL:
+            if (c == '=') {
+                return make_token(TOK_NEQ, line, column);
+            }
+            unread_char(lex, c);
+            return make_token(TOK_ERROR, line, column);
+
+        case ST_SLASH:
+            if (c == '/') {
+                state = ST_LINE_COMMENT;
+                break;
+            }
+            if (c == '*') { // start block comment
+                comment_depth = 1;
+                comment_has_newline = 0;
+                state = ST_BLOCK;
+                break;
+            }
+            unread_char(lex, c);
+            return make_token(TOK_DIV, line, column);
+
+        case ST_LINE_COMMENT:
+            if (c == '\n' || c == EOF) {
+                unread_char(lex, c); // end comment
+                state = ST_START;
+            }
+            break;
+
+        case ST_BLOCK:
+            if (c == EOF) {
+                return make_token(TOK_ERROR, line, column);
+            }
+            if (c == '\n') {
+                comment_has_newline = 1;
+            } else if (c == '/') {
+                state = ST_BLOCK_SLASH;
+            } else if (c == '*') {
+                state = ST_BLOCK_STAR;
+            }
+            break;
+
+        case ST_BLOCK_SLASH:
+            if (c == '*') { // nested comment
+                comment_depth++;
+                state = ST_BLOCK;
+                break;
+            }
+            unread_char(lex, c);
+            state = ST_BLOCK;
+            break;
+
+        case ST_BLOCK_STAR:
+            if (c == '/') { // end of nested? comment
+                comment_depth--;
+                if (comment_depth > 0) {
+                    state = ST_BLOCK;
+                    break;
+                }
+
+                if (comment_has_newline && !lex->after_eol && lex->paren_depth == 0) {
+                    return make_token(TOK_EOL, line, column);
+                }
+                state = ST_START;
+                break;
+            }
+            unread_char(lex, c);
+            state = ST_BLOCK;
+            break;
+        }
+    }
+}
+
+Token lexer_next(Lexer *lex) {
+    Token t = read_token(lex);
+    lex->after_eol = (t.type == TOK_EOL || t.type == TOK_EOF);
+    return t;
+}
