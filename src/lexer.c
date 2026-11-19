@@ -269,7 +269,7 @@ static Token read_token(Lexer *lex) {
             }
 
             if (c == EOF) {
-                if (!lex->after_eol && lex->paren_depth == 0  && !lex->at_eof) {
+                if (!lex->after_eol && lex->paren_depth == 0 && !lex->at_eof) {
                     return make_token(TOK_EOL, line, column);
                 }
                 return make_eof_or_dedent(lex, line, column);
@@ -651,7 +651,7 @@ static Token read_token(Lexer *lex) {
             state = ST_BLOCK;
             break;
 
-            case ST_INDENT:
+        case ST_INDENT:
             if (c == ' ') {
                 if (still_counting_spaces) {
                     spaces++;
