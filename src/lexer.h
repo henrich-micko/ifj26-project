@@ -20,6 +20,16 @@ typedef struct Lexer {
     size_t lexeme_cap;
     int after_eol;
     int paren_depth;
+    int   *indent_stack;
+    size_t indent_top;
+    size_t indent_cap;
+    size_t pending_dedents;
+    int    at_eof;
+    int    pending_div;
+    int    pending_div_line;
+    int    pending_div_column;
+    int    logical_line_indent;
+    int    eol_from_block_comment;
 } Lexer;
 
 void lexer_init(Lexer *lex, FILE *input);
