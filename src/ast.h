@@ -32,15 +32,14 @@ typedef enum {
 
 typedef struct node node;
 
-// Formal parameter of a function: `name: type`
 typedef struct {
-    char *name; // owned
+    char *name;
     TokenType type;
 } param;
 
 struct node {
-    node_kind kind; // selects the valid member of union u
-    int line;       // position in source (starting from 1)
+    node_kind kind;
+    int line;
     int col;
     union {
         struct {
@@ -77,7 +76,7 @@ struct node {
             int is_mutable;
             TokenType type;
             node *init;
-        } val; // NODE_VAL (type TOK_EOF = not given)
+        } val; // NODE_VAL
         struct {
             char *name;
             node *value;
@@ -90,7 +89,7 @@ struct node {
         } while_stmt; // NODE_WHILE
         struct {
             node *value;
-        } ret; // NODE_RETURN (value NULL = bare return)
+        } ret; // NODE_RETURN
         struct {
             char *name;
             param *params;
@@ -98,15 +97,14 @@ struct node {
             TokenType ret_type;
             node *body;
             int is_main;
-        } func; // NODE_FUNC (ret_type TOK_EOF = not given; body is a node, NODE_BLOCK or single expression)
+        } func; // NODE_FUNC
         struct {
             node **funcs;
             int count;
-        } program; // NODE_PROGRAM (NODE_FUNC items)
+        } program; // NODE_PROGRAM
     } u;
 };
 
-// Constructors. All return a new node (exit with ERR_INTERNAL on malloc failure).
 node *node_new_int(int64_t value, int line, int col);
 node *node_new_double(double value, int line, int col);
 node *node_new_string(const char *value, int line, int col);
@@ -122,12 +120,11 @@ node *node_new_while(node *cond, node *body, int line, int col);
 node *node_new_return(node *value, int line, int col);
 
 node *node_new_unit(int line, int col);
-// params array (malloc-ed) and its names are owned by the node.
+
 node *node_new_func(const char *name, param *params, int param_count, TokenType ret_type, node *body, int is_main,
                     int line, int col);
 node *node_new_program(node **funcs, int count, int line, int col);
 
-// Recursively frees the node, its children and its strings. NULL is allowed.
 void node_free(node *n);
 
 #endif
