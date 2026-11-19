@@ -35,7 +35,12 @@ typedef enum {
     ST_LINE_COMMENT,
     ST_BLOCK,
     ST_BLOCK_SLASH,
-    ST_BLOCK_STAR
+    ST_BLOCK_STAR,
+    ST_INDENT,
+    ST_IND_SLASH,
+    ST_IND_LINE,
+    ST_PAREN_NL,
+    ST_PAREN_SLASH
 } State;
 
 static void out_of_memory(void) {
@@ -53,11 +58,27 @@ void lexer_init(Lexer *lex, FILE *input) {
     lex->lexeme_cap = 0;
     lex->after_eol = 1;
     lex->paren_depth = 0;
+    lex->indent_cap = 16;
+    lex->indent_stack = malloc(lex->indent_cap * sizeof(int));
+    if (lex->indent_stack == NULL) {
+        out_of_memory();
+    }
+    lex->indent_stack[0] = 0;
+    lex->indent_top = 0;
+    lex->pending_dedents = 0;
+    lex->at_eof = 0;
+    lex->pending_div = 0;
+    lex->pending_div_line = 0;
+    lex->pending_div_column = 0;
+    lex->logical_line_indent = 0;
+    lex->eol_from_block_comment = 0;
 }
 
 void lexer_destroy(Lexer *lex) {
     free(lex->lexeme);
     lex->lexeme = NULL;
+    free(lex->indent_stack);
+    lex->indent_stack = NULL;
 }
 
 // read one character and update line and column
@@ -102,6 +123,50 @@ static Token make_token(TokenType type, int line, int column) {
     t.pos.line = line;
     t.pos.column = column;
     return t;
+}
+
+static Token make_eof_or_dedent(Lexer *lex, int line, int column) {
+    lex->at_eof = 1;
+    if (lex->indent_top > 0) {
+        lex->pending_dedents = lex->indent_top - 1;
+        lex->indent_top = 0;
+        return make_token(TOK_DEDENT, line, column);
+    }
+    return make_token(TOK_EOF, line, column);
+}
+
+static int compare_indent(Lexer *lex, int spaces, Token *out) {
+    int top = lex->indent_stack[lex->indent_top];
+
+    if (spaces == top) {
+        return 0;
+    }
+    if (spaces > top) {
+        if (lex->indent_top + 1 >= lex->indent_cap) {
+            int *p = realloc(lex->indent_stack, lex->indent_cap * 2 * sizeof(int));
+            if (p == NULL) {
+                out_of_memory();
+            }
+            lex->indent_stack = p;
+            lex->indent_cap *= 2;
+        }
+        lex->indent_stack[++lex->indent_top] = spaces;
+        *out = make_token(TOK_INDENT, lex->line, lex->column);
+        return 1;
+    }
+
+    size_t n = 0;
+    while (lex->indent_top > 0 && lex->indent_stack[lex->indent_top] > spaces) {
+        lex->indent_top--;
+        n++;
+    }
+    if (lex->indent_stack[lex->indent_top] != spaces) {
+        *out = make_token(TOK_ERROR, lex->line, lex->column);
+        return 1;
+    }
+    lex->pending_dedents = n - 1;
+    *out = make_token(TOK_DEDENT, lex->line, lex->column);
+    return 1;
 }
 
 static void lexeme_reset(Lexer *lex) {
@@ -161,11 +226,18 @@ static Token make_string_token(Lexer *lex, int line, int column) {
 
 // finite state machine, return token
 static Token read_token(Lexer *lex) {
-    State state = ST_START;
+    State state = lex->after_eol ? ST_INDENT : ST_START;
     int line = 0;
     int column = 0;
     int comment_depth = 0;
     int comment_has_newline = 0;
+    State after_block = ST_START;
+    int spaces = 0;
+    int tab_seen = 0;
+    int still_counting_spaces = 1;
+    int must_blank = lex->eol_from_block_comment;
+    lex->eol_from_block_comment = 0;
+    Token tok;
 
     lexeme_reset(lex);
 
@@ -185,6 +257,9 @@ static Token read_token(Lexer *lex) {
 
             if (c == '\n') {
                 if (lex->paren_depth > 0) {
+                    spaces = 0;
+                    tab_seen = 0;
+                    state = ST_PAREN_NL;
                     break;
                 }
                 if (lex->after_eol) {
@@ -194,10 +269,10 @@ static Token read_token(Lexer *lex) {
             }
 
             if (c == EOF) {
-                if (!lex->after_eol && lex->paren_depth == 0) {
+                if (!lex->after_eol && lex->paren_depth == 0 && !lex->at_eof) {
                     return make_token(TOK_EOL, line, column);
                 }
-                return make_token(TOK_EOF, line, column);
+                return make_eof_or_dedent(lex, line, column);
             }
 
             if (is_letter(c) || c == '_') {
@@ -516,6 +591,7 @@ static Token read_token(Lexer *lex) {
             if (c == '*') { // start block comment
                 comment_depth = 1;
                 comment_has_newline = 0;
+                after_block = ST_START;
                 state = ST_BLOCK;
                 break;
             }
@@ -561,20 +637,172 @@ static Token read_token(Lexer *lex) {
                 }
 
                 if (comment_has_newline && !lex->after_eol && lex->paren_depth == 0) {
+                    lex->eol_from_block_comment = 1;
                     return make_token(TOK_EOL, line, column);
                 }
-                state = ST_START;
+
+                if (comment_has_newline) {
+                    must_blank = 1;
+                }
+                state = after_block;
                 break;
             }
             unread_char(lex, c);
             state = ST_BLOCK;
             break;
+
+        case ST_INDENT:
+            if (c == ' ') {
+                if (still_counting_spaces) {
+                    spaces++;
+                }
+                break;
+            }
+            if (c == '\t') {
+                tab_seen = 1;
+                break;
+            }
+            if (c == '\r') {
+                break;
+            }
+            if (c == '\n') {
+                spaces = 0;
+                tab_seen = 0;
+                still_counting_spaces = 1;
+                must_blank = 0;
+                break;
+            }
+            if (c == EOF) {
+                return make_eof_or_dedent(lex, lex->line, lex->column);
+            }
+            if (c == '/') {
+                state = ST_IND_SLASH;
+                break;
+            }
+            if (tab_seen || must_blank) {
+                return make_token(TOK_ERROR, lex->line, lex->column - 1);
+            }
+            unread_char(lex, c);
+            lex->logical_line_indent = spaces;
+            if (compare_indent(lex, spaces, &tok)) {
+                return tok;
+            }
+            state = ST_START;
+            break;
+
+        case ST_IND_SLASH:
+            if (c == '/') {
+                state = ST_IND_LINE;
+                break;
+            }
+            if (c == '*') {
+                line = lex->line;
+                column = lex->column - 2;
+                comment_depth = 1;
+                comment_has_newline = 0;
+                still_counting_spaces = 0;
+                after_block = ST_INDENT;
+                state = ST_BLOCK;
+                break;
+            }
+            {
+                int dl = lex->line;
+                int dc = lex->column - 1;
+                if (tab_seen || must_blank) {
+                    return make_token(TOK_ERROR, dl, dc);
+                }
+                unread_char(lex, c);
+                lex->logical_line_indent = spaces;
+                if (compare_indent(lex, spaces, &tok)) {
+                    lex->pending_div = 1;
+                    lex->pending_div_line = dl;
+                    lex->pending_div_column = dc;
+                    return tok;
+                }
+                return make_token(TOK_DIV, dl, dc);
+            }
+
+        case ST_IND_LINE:
+            if (c == EOF) {
+                return make_eof_or_dedent(lex, lex->line, lex->column);
+            }
+            if (c == '\n') {
+                spaces = 0;
+                tab_seen = 0;
+                still_counting_spaces = 1;
+                must_blank = 0;
+                state = ST_INDENT;
+            }
+            break;
+
+        case ST_PAREN_NL:
+            if (c == ' ') {
+                spaces++;
+                break;
+            }
+            if (c == '\t') {
+                tab_seen = 1;
+                break;
+            }
+            if (c == '\r') {
+                break;
+            }
+            if (c == '\n') {
+                spaces = 0;
+                tab_seen = 0;
+                break;
+            }
+            if (c == EOF) {
+                return make_eof_or_dedent(lex, lex->line, lex->column);
+            }
+            line = lex->line;
+            column = lex->column - 1;
+            if (c == '/') {
+                state = ST_PAREN_SLASH;
+                break;
+            }
+            if (tab_seen) {
+                return make_token(TOK_ERROR, line, column);
+            }
+
+            if (c != ')' && spaces <= lex->logical_line_indent) {
+                return make_token(TOK_ERROR, line, column);
+            }
+            unread_char(lex, c);
+            state = ST_START;
+            break;
+
+        case ST_PAREN_SLASH:
+            if (c == '/') {
+                state = ST_LINE_COMMENT;
+                break;
+            }
+            if (c == '*') {
+                comment_depth = 1;
+                comment_has_newline = 0;
+                after_block = ST_START;
+                state = ST_BLOCK;
+                break;
+            }
+            if (tab_seen || spaces <= lex->logical_line_indent) {
+                return make_token(TOK_ERROR, line, column);
+            }
+            unread_char(lex, c);
+            return make_token(TOK_DIV, line, column);
         }
     }
 }
 
 Token lexer_next(Lexer *lex) {
+    if (lex->pending_dedents > 0) {
+        lex->pending_dedents--;
+        return make_token(TOK_DEDENT, lex->line, lex->column);
+    }
+    if (lex->pending_div) {
+        lex->pending_div = 0;
+        return make_token(TOK_DIV, lex->pending_div_line, lex->pending_div_column);
+    }
     Token t = read_token(lex);
-    lex->after_eol = (t.type == TOK_EOL || t.type == TOK_EOF);
+    lex->after_eol = (t.type == TOK_EOL);
     return t;
 }
