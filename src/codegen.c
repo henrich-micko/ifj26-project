@@ -894,7 +894,8 @@ void codegen_program(node *program, FILE *out_file) {
 
     emit(".IFJcode26");
     emit("");
-    emit("JUMP %s", main_func->u.func.name);
+    emit("CALL %s", main_func->u.func.name);
+    emit("EXIT int@0");
 
     for (int i = 0; i < func_count; i++) {
         node *f = program->u.program.funcs[i];
