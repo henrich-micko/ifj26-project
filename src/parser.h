@@ -13,5 +13,6 @@ struct parser {
 };
 
 node *parse_program(parser *p);
+node *parse_call(parser *p);
 
 #endif

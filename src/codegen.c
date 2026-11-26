@@ -185,11 +185,25 @@ static Type gen_expr(codegen_ctx *ctx, const node *expr);
 static void gen_stmt(codegen_ctx *ctx, const node *stmt);
 static void gen_block(codegen_ctx *ctx, const node *block, int new_scope);
 
+static int is_numeric(Type t) {
+    return t == TYPE_INT || t == TYPE_DOUBLE;
+}
+
+static void check_builtin_argc(const node *call, int expected) {
+    if (call->u.call.argc != expected) {
+        error_exit(ERR_PARAMS, call->line, call->col);
+    }
+}
+
 static Type gen_builtin_call(codegen_ctx *ctx, const node *call) {
     const char *name = call->u.call.name;
 
     if (strcmp(name, "print") == 0) {
+        check_builtin_argc(call, 1);
         Type t = gen_expr(ctx, call->u.call.args[0]);
+        if (t == TYPE_BOOLEAN || t == TYPE_UNKNOWN) {
+            error_exit(ERR_PARAMS, call->u.call.args[0]->line, call->u.call.args[0]->col);
+        }
         emit(ctx, "POPS GF@%%op1");
         if (t == TYPE_UNIT) {
             emit(ctx, "WRITE string@()");
@@ -201,6 +215,7 @@ static Type gen_builtin_call(codegen_ctx *ctx, const node *call) {
     }
 
     if (strcmp(name, "readLine") == 0) {
+        check_builtin_argc(call, 0);
         int id = next_label(ctx);
         emit(ctx, "READ GF@%%op1 string");
         emit(ctx, "TYPE GF@%%tmp GF@%%op1");
@@ -212,6 +227,7 @@ static Type gen_builtin_call(codegen_ctx *ctx, const node *call) {
     }
 
     if (strcmp(name, "readInt") == 0) {
+        check_builtin_argc(call, 0);
         int id = next_label(ctx);
         emit(ctx, "READ GF@%%op1 int");
         emit(ctx, "TYPE GF@%%tmp GF@%%op1");
@@ -223,6 +239,7 @@ static Type gen_builtin_call(codegen_ctx *ctx, const node *call) {
     }
 
     if (strcmp(name, "readDouble") == 0) {
+        check_builtin_argc(call, 0);
         int id = next_label(ctx);
         emit(ctx, "READ GF@%%op1 float");
         emit(ctx, "TYPE GF@%%tmp GF@%%op1");
@@ -234,7 +251,11 @@ static Type gen_builtin_call(codegen_ctx *ctx, const node *call) {
     }
 
     if (strcmp(name, "toStr") == 0) {
+        check_builtin_argc(call, 1);
         Type t = gen_expr(ctx, call->u.call.args[0]);
+        if (t == TYPE_BOOLEAN || t == TYPE_UNKNOWN) {
+            error_exit(ERR_PARAMS, call->u.call.args[0]->line, call->u.call.args[0]->col);
+        }
         emit(ctx, "POPS GF@%%op1");
         if (t == TYPE_INT) {
             emit(ctx, "INT2STR GF@%%op1 GF@%%op1");
@@ -248,13 +269,24 @@ static Type gen_builtin_call(codegen_ctx *ctx, const node *call) {
     }
 
     if (strcmp(name, "toInt") == 0) {
-        gen_expr(ctx, call->u.call.args[0]);
+        check_builtin_argc(call, 1);
+        Type t = gen_expr(ctx, call->u.call.args[0]);
+        if (!type_assignable(t, TYPE_DOUBLE)) {
+            error_exit(ERR_PARAMS, call->u.call.args[0]->line, call->u.call.args[0]->col);
+        }
+        if (t == TYPE_INT) {
+            emit(ctx, "INT2FLOATS");
+        }
         emit(ctx, "FLOAT2INTS");
         return TYPE_INT;
     }
 
     if (strcmp(name, "strLength") == 0) {
-        gen_expr(ctx, call->u.call.args[0]);
+        check_builtin_argc(call, 1);
+        Type t = gen_expr(ctx, call->u.call.args[0]);
+        if (t != TYPE_STRING) {
+            error_exit(ERR_PARAMS, call->u.call.args[0]->line, call->u.call.args[0]->col);
+        }
         emit(ctx, "POPS GF@%%op1");
         emit(ctx, "STRLEN GF@%%op1 GF@%%op1");
         emit(ctx, "PUSHS GF@%%op1");
@@ -262,9 +294,16 @@ static Type gen_builtin_call(codegen_ctx *ctx, const node *call) {
     }
 
     if (strcmp(name, "ord") == 0) {
+        check_builtin_argc(call, 2);
         int id = next_label(ctx);
-        gen_expr(ctx, call->u.call.args[0]);
-        gen_expr(ctx, call->u.call.args[1]);
+        Type t0 = gen_expr(ctx, call->u.call.args[0]);
+        Type t1 = gen_expr(ctx, call->u.call.args[1]);
+        if (t0 != TYPE_STRING) {
+            error_exit(ERR_PARAMS, call->u.call.args[0]->line, call->u.call.args[0]->col);
+        }
+        if (t1 != TYPE_INT) {
+            error_exit(ERR_PARAMS, call->u.call.args[1]->line, call->u.call.args[1]->col);
+        }
         emit(ctx, "POPS GF@%%op2");
         emit(ctx, "POPS GF@%%op1");
         emit(ctx, "JUMPIFEQ $ord_oob_%d GF@%%op1 string@", id);
@@ -283,16 +322,30 @@ static Type gen_builtin_call(codegen_ctx *ctx, const node *call) {
     }
 
     if (strcmp(name, "chr") == 0) {
-        gen_expr(ctx, call->u.call.args[0]);
+        check_builtin_argc(call, 1);
+        Type t = gen_expr(ctx, call->u.call.args[0]);
+        if (t != TYPE_INT) {
+            error_exit(ERR_PARAMS, call->u.call.args[0]->line, call->u.call.args[0]->col);
+        }
         emit(ctx, "INT2CHARS");
         return TYPE_STRING;
     }
 
     if (strcmp(name, "subStr") == 0) {
+        check_builtin_argc(call, 3);
         int id = next_label(ctx);
-        gen_expr(ctx, call->u.call.args[0]);
-        gen_expr(ctx, call->u.call.args[1]);
-        gen_expr(ctx, call->u.call.args[2]);
+        Type t0 = gen_expr(ctx, call->u.call.args[0]);
+        Type t1 = gen_expr(ctx, call->u.call.args[1]);
+        Type t2 = gen_expr(ctx, call->u.call.args[2]);
+        if (t0 != TYPE_STRING) {
+            error_exit(ERR_PARAMS, call->u.call.args[0]->line, call->u.call.args[0]->col);
+        }
+        if (t1 != TYPE_INT) {
+            error_exit(ERR_PARAMS, call->u.call.args[1]->line, call->u.call.args[1]->col);
+        }
+        if (t2 != TYPE_INT) {
+            error_exit(ERR_PARAMS, call->u.call.args[2]->line, call->u.call.args[2]->col);
+        }
         emit(ctx, "POPS GF@%%tmp");
         emit(ctx, "POPS GF@%%op2");
         emit(ctx, "POPS GF@%%op1");
@@ -341,15 +394,24 @@ static Type gen_call_expr(codegen_ctx *ctx, const node *call) {
     }
 
     FuncSymbol *fn = symtable_find_func(ctx->sym, call->u.call.name);
+    if (!fn) {
+        error_exit(ERR_UNDEFINED, call->line, call->col);
+    }
+    if (call->u.call.argc != fn->param_count) {
+        error_exit(ERR_PARAMS, call->line, call->col);
+    }
     for (int i = 0; i < call->u.call.argc; i++) {
         Type at = gen_expr(ctx, call->u.call.args[i]);
-        if (fn && i < fn->param_count && at == TYPE_INT && fn->params[i].type == TYPE_DOUBLE) {
+        if (!type_assignable(at, fn->params[i].type)) {
+            error_exit(ERR_PARAMS, call->u.call.args[i]->line, call->u.call.args[i]->col);
+        }
+        if (at == TYPE_INT && fn->params[i].type == TYPE_DOUBLE) {
             emit(ctx, "INT2FLOATS");
         }
     }
     emit(ctx, "CALL $fn_%s", call->u.call.name);
     emit(ctx, "PUSHS GF@%%retval");
-    return fn ? fn->ret_type : TYPE_UNKNOWN;
+    return fn->ret_type;
 }
 
 static Type gen_expr(codegen_ctx *ctx, const node *expr) {
@@ -384,6 +446,9 @@ static Type gen_expr(codegen_ctx *ctx, const node *expr) {
 
     case NODE_UNARY: {
         Type t = gen_expr(ctx, expr->u.unary.operand);
+        if (!is_numeric(t)) {
+            error_exit(ERR_TYPE, expr->line, expr->col);
+        }
         if (expr->u.unary.op == TOK_MINUS) {
             emit(ctx, "POPS GF@%%op1");
             if (t == TYPE_DOUBLE) {
@@ -401,8 +466,16 @@ static Type gen_expr(codegen_ctx *ctx, const node *expr) {
         Type lt = gen_expr(ctx, expr->u.binary.left);
         Type rt = infer_type(ctx, expr->u.binary.right);
 
-        if (op == TOK_PLUS && lt == TYPE_STRING && rt == TYPE_STRING) {
-            gen_expr(ctx, expr->u.binary.right);
+        if (lt == TYPE_INT && rt == TYPE_DOUBLE) {
+            emit(ctx, "INT2FLOATS");
+        }
+        Type actual_rt = gen_expr(ctx, expr->u.binary.right);
+
+        if (lt == TYPE_BOOLEAN || actual_rt == TYPE_BOOLEAN || lt == TYPE_UNKNOWN || actual_rt == TYPE_UNKNOWN) {
+            error_exit(ERR_TYPE, expr->line, expr->col);
+        }
+
+        if (op == TOK_PLUS && lt == TYPE_STRING && actual_rt == TYPE_STRING) {
             emit(ctx, "POPS GF@%%op2");
             emit(ctx, "POPS GF@%%op1");
             emit(ctx, "CONCAT GF@%%op1 GF@%%op1 GF@%%op2");
@@ -410,10 +483,21 @@ static Type gen_expr(codegen_ctx *ctx, const node *expr) {
             return TYPE_STRING;
         }
 
-        if (lt == TYPE_INT && rt == TYPE_DOUBLE) {
-            emit(ctx, "INT2FLOATS");
+        if (op == TOK_PLUS || op == TOK_MINUS || op == TOK_MUL || op == TOK_DIV) {
+            if (!is_numeric(lt) || !is_numeric(actual_rt)) {
+                error_exit(ERR_TYPE, expr->line, expr->col);
+            }
+        } else if (op == TOK_LT || op == TOK_LE || op == TOK_GT || op == TOK_GE) {
+            if (!((lt == TYPE_STRING && actual_rt == TYPE_STRING) || (is_numeric(lt) && is_numeric(actual_rt)))) {
+                error_exit(ERR_TYPE, expr->line, expr->col);
+            }
+        } else if (op == TOK_EQ || op == TOK_NEQ) {
+            if (!((lt == TYPE_STRING && actual_rt == TYPE_STRING) || (lt == TYPE_UNIT && actual_rt == TYPE_UNIT) ||
+                  (is_numeric(lt) && is_numeric(actual_rt)))) {
+                error_exit(ERR_TYPE, expr->line, expr->col);
+            }
         }
-        Type actual_rt = gen_expr(ctx, expr->u.binary.right);
+
         if (lt == TYPE_DOUBLE && actual_rt == TYPE_INT) {
             emit(ctx, "INT2FLOATS");
         }
@@ -466,7 +550,13 @@ static Type gen_expr(codegen_ctx *ctx, const node *expr) {
 
 static void gen_val(codegen_ctx *ctx, const node *stmt) {
     Type init_t = gen_expr(ctx, stmt->u.val.init);
+    if (init_t == TYPE_BOOLEAN || init_t == TYPE_UNKNOWN) {
+        error_exit(ERR_TYPE, stmt->line, stmt->col);
+    }
     Type decl_t = (stmt->u.val.type != TOK_EOF) ? type_from_token(stmt->u.val.type) : init_t;
+    if (stmt->u.val.type != TOK_EOF && !type_assignable(init_t, decl_t)) {
+        error_exit(ERR_TYPE, stmt->line, stmt->col);
+    }
     if (init_t == TYPE_INT && decl_t == TYPE_DOUBLE) {
         emit(ctx, "INT2FLOATS");
     }
@@ -484,7 +574,13 @@ static void gen_assign(codegen_ctx *ctx, const node *stmt) {
     if (!s) {
         error_exit(ERR_UNDEFINED, stmt->line, stmt->col);
     }
+    if (!s->is_mutable) {
+        error_exit(ERR_IMMUTABLE, stmt->line, stmt->col);
+    }
     Type vt = gen_expr(ctx, stmt->u.assign.value);
+    if (!type_assignable(vt, s->type)) {
+        error_exit(ERR_TYPE, stmt->line, stmt->col);
+    }
     if (vt == TYPE_INT && s->type == TYPE_DOUBLE) {
         emit(ctx, "INT2FLOATS");
     }
@@ -494,7 +590,10 @@ static void gen_assign(codegen_ctx *ctx, const node *stmt) {
 static void gen_if(codegen_ctx *ctx, const node *stmt) {
     int id = next_label(ctx);
 
-    gen_expr(ctx, stmt->u.if_stmt.cond);
+    Type cond_t = gen_expr(ctx, stmt->u.if_stmt.cond);
+    if (cond_t != TYPE_BOOLEAN) {
+        error_exit(ERR_TYPE, stmt->u.if_stmt.cond->line, stmt->u.if_stmt.cond->col);
+    }
     emit(ctx, "POPS GF@%%cond");
     emit(ctx, "JUMPIFNEQ $if_else_%d GF@%%cond bool@true", id);
 
@@ -513,7 +612,10 @@ static void gen_while(codegen_ctx *ctx, const node *stmt) {
     int id = next_label(ctx);
 
     emit(ctx, "LABEL $while_start_%d", id);
-    gen_expr(ctx, stmt->u.while_stmt.cond);
+    Type cond_t = gen_expr(ctx, stmt->u.while_stmt.cond);
+    if (cond_t != TYPE_BOOLEAN) {
+        error_exit(ERR_TYPE, stmt->u.while_stmt.cond->line, stmt->u.while_stmt.cond->col);
+    }
     emit(ctx, "POPS GF@%%cond");
     emit(ctx, "JUMPIFNEQ $while_end_%d GF@%%cond bool@true", id);
 
@@ -524,8 +626,14 @@ static void gen_while(codegen_ctx *ctx, const node *stmt) {
 }
 
 static void gen_return(codegen_ctx *ctx, const node *stmt, Type fn_ret_type) {
+    if (fn_ret_type == TYPE_UNKNOWN) {
+        error_exit(ERR_TYPE, stmt->line, stmt->col);
+    }
     if (stmt->u.ret.value) {
         Type rt = gen_expr(ctx, stmt->u.ret.value);
+        if (fn_ret_type != TYPE_UNIT && !type_assignable(rt, fn_ret_type)) {
+            error_exit(ERR_TYPE, stmt->line, stmt->col);
+        }
         if (rt == TYPE_INT && fn_ret_type == TYPE_DOUBLE) {
             emit(ctx, "INT2FLOATS");
         }
@@ -534,6 +642,9 @@ static void gen_return(codegen_ctx *ctx, const node *stmt, Type fn_ret_type) {
             emit(ctx, "MOVE GF@%%retval nil@nil");
         }
     } else {
+        if (fn_ret_type != TYPE_UNIT) {
+            error_exit(ERR_SEMANTIC, stmt->line, stmt->col);
+        }
         emit(ctx, "MOVE GF@%%retval nil@nil");
     }
     emit(ctx, "POPFRAME");
@@ -583,6 +694,22 @@ static void gen_block(codegen_ctx *ctx, const node *block, int new_scope) {
     }
 }
 
+static int always_returns(const node *n) {
+    if (!n) {
+        return 0;
+    }
+    if (n->kind == NODE_RETURN) {
+        return 1;
+    }
+    if (n->kind == NODE_IF) {
+        return always_returns(n->u.if_stmt.then_branch) && always_returns(n->u.if_stmt.else_branch);
+    }
+    if (n->kind == NODE_BLOCK && n->u.block.count > 0) {
+        return always_returns(n->u.block.stmts[n->u.block.count - 1]);
+    }
+    return 0;
+}
+
 static void gen_func(codegen_ctx *ctx, const node *func) {
     symtable_push_scope(ctx->sym);
     ctx->locals = NULL;
@@ -614,6 +741,7 @@ static void gen_func(codegen_ctx *ctx, const node *func) {
     Type ret_type = (func->u.func.ret_type != TOK_EOF) ? type_from_token(func->u.func.ret_type) : TYPE_UNKNOWN;
     ctx->cur_ret_type = ret_type;
 
+    Type inferred_ret = ret_type;
     const node *body = func->u.func.body;
     if (body->kind == NODE_BLOCK) {
         int count = body->u.block.count;
@@ -627,9 +755,23 @@ static void gen_func(codegen_ctx *ctx, const node *func) {
             } else if (last->kind == NODE_VAL || last->kind == NODE_ASSIGN || last->kind == NODE_WHILE ||
                        last->kind == NODE_IF || last->kind == NODE_BLOCK) {
                 gen_stmt(ctx, last);
+                if (always_returns(last)) {
+                    if (ret_type == TYPE_UNKNOWN) {
+                        error_exit(ERR_TYPE, last->line, last->col);
+                    }
+                } else if (ret_type == TYPE_UNKNOWN) {
+                    inferred_ret = TYPE_UNIT;
+                } else if (ret_type != TYPE_UNIT) {
+                    error_exit(ERR_TYPE, last->line, last->col);
+                }
                 emit(ctx, "MOVE GF@%%retval nil@nil");
             } else {
                 Type lt = gen_expr(ctx, last);
+                if (ret_type == TYPE_UNKNOWN) {
+                    inferred_ret = lt;
+                } else if (ret_type != TYPE_UNIT && !type_assignable(lt, ret_type)) {
+                    error_exit(ERR_TYPE, last->line, last->col);
+                }
                 if (lt == TYPE_INT && ret_type == TYPE_DOUBLE) {
                     emit(ctx, "INT2FLOATS");
                 }
@@ -641,12 +783,24 @@ static void gen_func(codegen_ctx *ctx, const node *func) {
         }
     } else {
         Type bt = gen_expr(ctx, body);
+        if (ret_type == TYPE_UNKNOWN) {
+            inferred_ret = bt;
+        } else if (ret_type != TYPE_UNIT && !type_assignable(bt, ret_type)) {
+            error_exit(ERR_TYPE, body->line, body->col);
+        }
         if (bt == TYPE_INT && ret_type == TYPE_DOUBLE) {
             emit(ctx, "INT2FLOATS");
         }
         emit(ctx, "POPS GF@%%retval");
         if (ret_type == TYPE_UNIT) {
             emit(ctx, "MOVE GF@%%retval nil@nil");
+        }
+    }
+
+    if (ret_type == TYPE_UNKNOWN) {
+        FuncSymbol *fs = symtable_find_func(ctx->sym, func->u.func.name);
+        if (fs) {
+            fs->ret_type = inferred_ret;
         }
     }
 
@@ -707,6 +861,12 @@ void generate_code(const node *program) {
         if (fn->u.func.is_main) {
             if (main_name) {
                 error_exit(ERR_REDEFINITION, fn->line, fn->col);
+            }
+            if (fn->u.func.param_count > 0) {
+                error_exit(ERR_PARAMS, fn->line, fn->col);
+            }
+            if (ret_exp && ret_t != TYPE_UNIT) {
+                error_exit(ERR_TYPE, fn->line, fn->col);
             }
             main_name = fn->u.func.name;
         }

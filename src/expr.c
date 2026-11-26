@@ -420,6 +420,13 @@ node *parse_expression(parser *p) {
         prec_symbol_t top = top_operator(&ops);
         TokenType ttype = (p->pos < p->ntoks) ? p->tokens[p->pos].type : TOK_EOF;
 
+        if (expect_operand && ttype == TOK_IDENTIFIER && p->pos + 1 < p->ntoks &&
+            p->tokens[p->pos + 1].type == TOK_LPAREN) {
+            value_stack_push(&vals, parse_call(p));
+            expect_operand = 0;
+            continue;
+        }
+
         node *operand = (p->pos < p->ntoks) ? operand_node_from_token(p, line, col) : NULL;
         if (operand) {
             if (!expect_operand)
