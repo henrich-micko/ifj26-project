@@ -1,3 +1,9 @@
+/*
+ * IFJ26 compiler, team xsestas00
+ * parser.h: recursive-descent parser interface
+ * Author: xdrtild00 (Daniel Drtil)
+ */
+
 #ifndef PARSER_H
 #define PARSER_H
 

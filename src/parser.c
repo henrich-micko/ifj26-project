@@ -80,7 +80,6 @@ static node *parse_block(parser *p);
 static node *parse_if(parser *p);
 static node *parse_while(parser *p);
 static node *parse_simple_stmt(parser *p);
-static node *parse_expr_or_call(parser *p);
 
 static void parse_prolog(parser *p) {
     skip_eol(p);
@@ -128,10 +127,14 @@ static param *parse_params(parser *p, int *out_count) {
             params[count].type = type;
             count++;
 
-            if (!match(p, TOK_COMMA)) {
+            if (!check(p, TOK_COMMA)) {
                 break;
             }
+            Token comma_tok = advance(p);
             if (check(p, TOK_RPAREN)) {
+                if (peek(p).pos.line == comma_tok.pos.line) {
+                    syntax_error(peek(p));
+                }
                 break;
             }
         }
@@ -143,9 +146,11 @@ static param *parse_params(parser *p, int *out_count) {
 
 static node *parse_func(parser *p) {
     int is_main = 0;
-    if (match(p, TOK_AT)) {
+    if (check(p, TOK_AT)) {
+        Token at_tok = advance(p);
         Token main_tok = expect(p, TOK_IDENTIFIER);
-        if (!main_tok.str_val || strcmp(main_tok.str_val, "main") != 0) {
+        if (!main_tok.str_val || strcmp(main_tok.str_val, "main") != 0 || main_tok.pos.line != at_tok.pos.line ||
+            main_tok.pos.column != at_tok.pos.column + 1) {
             syntax_error(main_tok);
         }
         is_main = 1;
@@ -173,7 +178,7 @@ static node *parse_func(parser *p) {
         body = parse_block(p);
         expect(p, TOK_DEDENT);
     } else {
-        body = parse_expr_or_call(p);
+        body = parse_expression(p);
         if (!check(p, TOK_EOF)) {
             expect(p, TOK_EOL);
         }
@@ -295,10 +300,14 @@ node *parse_call(parser *p) {
             }
             args[argc++] = arg;
 
-            if (!match(p, TOK_COMMA)) {
+            if (!check(p, TOK_COMMA)) {
                 break;
             }
+            Token comma_tok = advance(p);
             if (check(p, TOK_RPAREN)) {
+                if (peek(p).pos.line == comma_tok.pos.line) {
+                    syntax_error(peek(p));
+                }
                 break;
             }
         }
@@ -322,14 +331,14 @@ static node *parse_simple_stmt(parser *p) {
         }
 
         expect(p, TOK_ASSIGN);
-        node *init = parse_expr_or_call(p);
+        node *init = parse_expression(p);
         return node_new_val(name_tok.str_val, is_mutable, type, init, tok.pos.line, tok.pos.column);
     }
 
     if (match(p, TOK_KW_RETURN)) {
         node *val = NULL;
         if (!check(p, TOK_EOL) && !check(p, TOK_SEMICOLON) && !check(p, TOK_DEDENT) && !check(p, TOK_EOF)) {
-            val = parse_expr_or_call(p);
+            val = parse_expression(p);
         }
         return node_new_return(val, tok.pos.line, tok.pos.column);
     }
@@ -337,14 +346,10 @@ static node *parse_simple_stmt(parser *p) {
     if (tok.type == TOK_IDENTIFIER && peek_next(p).type == TOK_ASSIGN) {
         advance(p);
         expect(p, TOK_ASSIGN);
-        node *val = parse_expr_or_call(p);
+        node *val = parse_expression(p);
         return node_new_assign(tok.str_val, val, tok.pos.line, tok.pos.column);
     }
 
-    return parse_expression(p);
-}
-
-static node *parse_expr_or_call(parser *p) {
     return parse_expression(p);
 }
 

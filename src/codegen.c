@@ -21,13 +21,18 @@ typedef struct local_var {
 } local_var;
 
 typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} str_buf;
+
+typedef struct {
     symtable *sym;
     int label_counter;
     Type cur_ret_type;
     local_var *locals;
-    char *body_buf;
-    size_t body_len;
-    size_t body_cap;
+    str_buf out_buf;
+    str_buf body_buf;
     int buffering;
 } codegen_ctx;
 
@@ -35,72 +40,80 @@ static int next_label(codegen_ctx *ctx) {
     return ctx->label_counter++;
 }
 
-static void body_append(codegen_ctx *ctx, const char *s) {
-    size_t n = strlen(s);
-    if (ctx->body_len + n + 1 > ctx->body_cap) {
-        size_t cap = ctx->body_cap == 0 ? 4096 : ctx->body_cap;
-        while (cap < ctx->body_len + n + 1) {
-            cap *= 2;
+static void buf_append(str_buf *b, const char *s, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        size_t new_cap = b->cap == 0 ? 1024 : b->cap;
+        while (new_cap < b->len + n + 1) {
+            new_cap *= 2;
         }
-        char *p = realloc(ctx->body_buf, cap);
-        if (!p) {
+        char *grown = realloc(b->data, new_cap);
+        if (!grown) {
             error_exit(ERR_INTERNAL, 0, 0);
         }
-        ctx->body_buf = p;
-        ctx->body_cap = cap;
+        b->data = grown;
+        b->cap = new_cap;
     }
-    memcpy(ctx->body_buf + ctx->body_len, s, n + 1);
-    ctx->body_len += n;
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
 }
 
 static void emit(codegen_ctx *ctx, const char *fmt, ...) {
-    char line[65536];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(line, sizeof(line), fmt, ap);
-    va_end(ap);
-    if (n < 0 || (size_t)n >= sizeof(line)) {
+    va_list ap_len;
+    va_copy(ap_len, ap);
+    int needed = vsnprintf(NULL, 0, fmt, ap_len);
+    va_end(ap_len);
+    if (needed < 0) {
+        va_end(ap);
         error_exit(ERR_INTERNAL, 0, 0);
     }
-    if (ctx->buffering) {
-        body_append(ctx, line);
-        body_append(ctx, "\n");
-    } else {
-        fputs(line, stdout);
-        putchar('\n');
+
+    char small[256];
+    char *buf = small;
+    if ((size_t)needed >= sizeof(small)) {
+        buf = malloc((size_t)needed + 1);
+        if (!buf) {
+            va_end(ap);
+            error_exit(ERR_INTERNAL, 0, 0);
+        }
+    }
+
+    vsnprintf(buf, (size_t)needed + 1, fmt, ap);
+    va_end(ap);
+
+    str_buf *dst = ctx->buffering ? &ctx->body_buf : &ctx->out_buf;
+    buf_append(dst, buf, (size_t)needed);
+    buf_append(dst, "\n", 1);
+
+    if (buf != small) {
+        free(buf);
     }
 }
 
 static void emit_push_string(codegen_ctx *ctx, const char *s) {
-    char line[65536];
-    int n = snprintf(line, sizeof(line), "PUSHS string@");
-    if (n < 0 || (size_t)n >= sizeof(line)) {
-        error_exit(ERR_INTERNAL, 0, 0);
-    }
-    size_t used = (size_t)n;
+    str_buf *dst = ctx->buffering ? &ctx->body_buf : &ctx->out_buf;
+    buf_append(dst, "PUSHS string@", 13);
     for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; p++) {
-        char piece[8];
-        int k;
         if (*p <= 32 || *p == 35 || *p == 92) {
-            k = snprintf(piece, sizeof(piece), "\\%03d", (int)*p);
+            char esc[8];
+            int k = snprintf(esc, sizeof(esc), "\\%03d", (int)*p);
+            if (k < 0 || (size_t)k >= sizeof(esc)) {
+                error_exit(ERR_INTERNAL, 0, 0);
+            }
+            buf_append(dst, esc, (size_t)k);
         } else {
-            piece[0] = (char)*p;
-            piece[1] = '\0';
-            k = 1;
+            char ch = (char)*p;
+            buf_append(dst, &ch, 1);
         }
-        if (used + (size_t)k + 1 > sizeof(line)) {
-            error_exit(ERR_INTERNAL, 0, 0);
-        }
-        memcpy(line + used, piece, (size_t)k + 1);
-        used += (size_t)k;
     }
-    emit(ctx, "%s", line);
+    buf_append(dst, "\n", 1);
 }
 
 static void record_local(codegen_ctx *ctx, const char *name, int id) {
-    char buf[128];
-    int n = snprintf(buf, sizeof(buf), "%s$%d", name, id);
-    if (n < 0 || (size_t)n >= sizeof(buf)) {
+    int n = snprintf(NULL, 0, "%s$%d", name, id);
+    if (n < 0) {
         error_exit(ERR_INTERNAL, 0, 0);
     }
     local_var *lv = malloc(sizeof(*lv));
@@ -111,7 +124,7 @@ static void record_local(codegen_ctx *ctx, const char *name, int id) {
     if (!lv->emitted) {
         error_exit(ERR_INTERNAL, 0, 0);
     }
-    memcpy(lv->emitted, buf, (size_t)n + 1);
+    snprintf(lv->emitted, (size_t)n + 1, "%s$%d", name, id);
     lv->next = ctx->locals;
     ctx->locals = lv;
 }
@@ -626,11 +639,19 @@ static void gen_while(codegen_ctx *ctx, const node *stmt) {
 }
 
 static void gen_return(codegen_ctx *ctx, const node *stmt, Type fn_ret_type) {
-    if (fn_ret_type == TYPE_UNKNOWN) {
-        error_exit(ERR_TYPE, stmt->line, stmt->col);
-    }
-    if (stmt->u.ret.value) {
+    if (!stmt->u.ret.value) {
+        if (fn_ret_type != TYPE_UNIT) {
+            error_exit(ERR_SEMANTIC, stmt->line, stmt->col);
+        }
+        emit(ctx, "MOVE GF@%%retval nil@nil");
+    } else {
+        if (fn_ret_type == TYPE_UNKNOWN) {
+            error_exit(ERR_TYPE, stmt->line, stmt->col);
+        }
         Type rt = gen_expr(ctx, stmt->u.ret.value);
+        if (rt == TYPE_BOOLEAN || rt == TYPE_UNKNOWN) {
+            error_exit(ERR_TYPE, stmt->line, stmt->col);
+        }
         if (fn_ret_type != TYPE_UNIT && !type_assignable(rt, fn_ret_type)) {
             error_exit(ERR_TYPE, stmt->line, stmt->col);
         }
@@ -641,11 +662,6 @@ static void gen_return(codegen_ctx *ctx, const node *stmt, Type fn_ret_type) {
         if (fn_ret_type == TYPE_UNIT) {
             emit(ctx, "MOVE GF@%%retval nil@nil");
         }
-    } else {
-        if (fn_ret_type != TYPE_UNIT) {
-            error_exit(ERR_SEMANTIC, stmt->line, stmt->col);
-        }
-        emit(ctx, "MOVE GF@%%retval nil@nil");
     }
     emit(ctx, "POPFRAME");
     emit(ctx, "RETURN");
@@ -675,10 +691,14 @@ static void gen_stmt(codegen_ctx *ctx, const node *stmt) {
     case NODE_RETURN:
         gen_return(ctx, stmt, ctx->cur_ret_type);
         break;
-    default:
-        gen_expr(ctx, stmt);
+    default: {
+        Type et = gen_expr(ctx, stmt);
+        if (et == TYPE_BOOLEAN || et == TYPE_UNKNOWN) {
+            error_exit(ERR_TYPE, stmt->line, stmt->col);
+        }
         emit(ctx, "POPS GF@%%tmp");
         break;
+    }
     }
 }
 
@@ -713,15 +733,11 @@ static int always_returns(const node *n) {
 static void gen_func(codegen_ctx *ctx, const node *func) {
     symtable_push_scope(ctx->sym);
     ctx->locals = NULL;
-    ctx->body_len = 0;
-    if (ctx->body_buf) {
-        ctx->body_buf[0] = '\0';
+    ctx->body_buf.len = 0;
+    if (ctx->body_buf.data) {
+        ctx->body_buf.data[0] = '\0';
     }
 
-    Symbol *param_syms[64];
-    if (func->u.func.param_count > 64) {
-        error_exit(ERR_INTERNAL, func->line, func->col);
-    }
     for (int i = 0; i < func->u.func.param_count; i++) {
         Type pt = type_from_token(func->u.func.params[i].type);
         Symbol *ps = symtable_add_var(ctx->sym, func->u.func.params[i].name, pt, false, SYM_PARAM);
@@ -729,19 +745,21 @@ static void gen_func(codegen_ctx *ctx, const node *func) {
             error_exit(ERR_REDEFINITION, func->line, func->col);
         }
         record_local(ctx, ps->name, ps->id);
-        param_syms[i] = ps;
     }
 
     ctx->buffering = 1;
 
     for (int i = func->u.func.param_count - 1; i >= 0; i--) {
-        emit(ctx, "POPS LF@%s$%d", param_syms[i]->name, param_syms[i]->id);
+        Symbol *ps = symtable_find_in_curr_scope(ctx->sym, func->u.func.params[i].name);
+        if (!ps) {
+            error_exit(ERR_INTERNAL, func->line, func->col);
+        }
+        emit(ctx, "POPS LF@%s$%d", ps->name, ps->id);
     }
 
     Type ret_type = (func->u.func.ret_type != TOK_EOF) ? type_from_token(func->u.func.ret_type) : TYPE_UNKNOWN;
     ctx->cur_ret_type = ret_type;
 
-    Type inferred_ret = ret_type;
     const node *body = func->u.func.body;
     if (body->kind == NODE_BLOCK) {
         int count = body->u.block.count;
@@ -759,17 +777,16 @@ static void gen_func(codegen_ctx *ctx, const node *func) {
                     if (ret_type == TYPE_UNKNOWN) {
                         error_exit(ERR_TYPE, last->line, last->col);
                     }
-                } else if (ret_type == TYPE_UNKNOWN) {
-                    inferred_ret = TYPE_UNIT;
-                } else if (ret_type != TYPE_UNIT) {
+                } else if (ret_type != TYPE_UNKNOWN && ret_type != TYPE_UNIT) {
                     error_exit(ERR_TYPE, last->line, last->col);
                 }
                 emit(ctx, "MOVE GF@%%retval nil@nil");
             } else {
                 Type lt = gen_expr(ctx, last);
-                if (ret_type == TYPE_UNKNOWN) {
-                    inferred_ret = lt;
-                } else if (ret_type != TYPE_UNIT && !type_assignable(lt, ret_type)) {
+                if (lt == TYPE_BOOLEAN || lt == TYPE_UNKNOWN) {
+                    error_exit(ERR_TYPE, last->line, last->col);
+                }
+                if (ret_type != TYPE_UNKNOWN && ret_type != TYPE_UNIT && !type_assignable(lt, ret_type)) {
                     error_exit(ERR_TYPE, last->line, last->col);
                 }
                 if (lt == TYPE_INT && ret_type == TYPE_DOUBLE) {
@@ -783,9 +800,10 @@ static void gen_func(codegen_ctx *ctx, const node *func) {
         }
     } else {
         Type bt = gen_expr(ctx, body);
-        if (ret_type == TYPE_UNKNOWN) {
-            inferred_ret = bt;
-        } else if (ret_type != TYPE_UNIT && !type_assignable(bt, ret_type)) {
+        if (bt == TYPE_BOOLEAN || bt == TYPE_UNKNOWN) {
+            error_exit(ERR_TYPE, body->line, body->col);
+        }
+        if (ret_type != TYPE_UNKNOWN && ret_type != TYPE_UNIT && !type_assignable(bt, ret_type)) {
             error_exit(ERR_TYPE, body->line, body->col);
         }
         if (bt == TYPE_INT && ret_type == TYPE_DOUBLE) {
@@ -794,13 +812,6 @@ static void gen_func(codegen_ctx *ctx, const node *func) {
         emit(ctx, "POPS GF@%%retval");
         if (ret_type == TYPE_UNIT) {
             emit(ctx, "MOVE GF@%%retval nil@nil");
-        }
-    }
-
-    if (ret_type == TYPE_UNKNOWN) {
-        FuncSymbol *fs = symtable_find_func(ctx->sym, func->u.func.name);
-        if (fs) {
-            fs->ret_type = inferred_ret;
         }
     }
 
@@ -815,12 +826,232 @@ static void gen_func(codegen_ctx *ctx, const node *func) {
     for (local_var *lv = ctx->locals; lv != NULL; lv = lv->next) {
         emit(ctx, "DEFVAR LF@%s", lv->emitted);
     }
-    if (ctx->body_buf) {
-        fputs(ctx->body_buf, stdout);
+    if (ctx->body_buf.len > 0) {
+        buf_append(&ctx->out_buf, ctx->body_buf.data, ctx->body_buf.len);
     }
 
     free_locals(ctx);
     symtable_pop_scope(ctx->sym);
+}
+
+static int find_func_index(const node *program, const char *name) {
+    for (int i = 0; i < program->u.program.count; i++) {
+        if (strcmp(program->u.program.funcs[i]->u.func.name, name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int node_can_reach(const node *program, const node *n, int target_idx, int *visited) {
+    if (!n) {
+        return 0;
+    }
+    switch (n->kind) {
+    case NODE_CALL: {
+        for (int i = 0; i < n->u.call.argc; i++) {
+            if (node_can_reach(program, n->u.call.args[i], target_idx, visited)) {
+                return 1;
+            }
+        }
+        int idx = find_func_index(program, n->u.call.name);
+        if (idx < 0) {
+            return 0;
+        }
+        if (idx == target_idx) {
+            return 1;
+        }
+        if (!visited[idx]) {
+            visited[idx] = 1;
+            if (node_can_reach(program, program->u.program.funcs[idx]->u.func.body, target_idx, visited)) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+    case NODE_BINARY:
+        return node_can_reach(program, n->u.binary.left, target_idx, visited) ||
+               node_can_reach(program, n->u.binary.right, target_idx, visited);
+    case NODE_UNARY:
+        return node_can_reach(program, n->u.unary.operand, target_idx, visited);
+    case NODE_BLOCK:
+        for (int i = 0; i < n->u.block.count; i++) {
+            if (node_can_reach(program, n->u.block.stmts[i], target_idx, visited)) {
+                return 1;
+            }
+        }
+        return 0;
+    case NODE_VAL:
+        return node_can_reach(program, n->u.val.init, target_idx, visited);
+    case NODE_ASSIGN:
+        return node_can_reach(program, n->u.assign.value, target_idx, visited);
+    case NODE_IF:
+        return node_can_reach(program, n->u.if_stmt.cond, target_idx, visited) ||
+               node_can_reach(program, n->u.if_stmt.then_branch, target_idx, visited) ||
+               node_can_reach(program, n->u.if_stmt.else_branch, target_idx, visited);
+    case NODE_WHILE:
+        return node_can_reach(program, n->u.while_stmt.cond, target_idx, visited) ||
+               node_can_reach(program, n->u.while_stmt.body, target_idx, visited);
+    case NODE_RETURN:
+        return node_can_reach(program, n->u.ret.value, target_idx, visited);
+    default:
+        return 0;
+    }
+}
+
+static Type resolve_func_ret_type(codegen_ctx *ctx, const node *program, int fn_idx, int *state);
+
+static Type infer_node_type_pass(codegen_ctx *ctx, const node *program, const node *n, int *state, int is_tail) {
+    if (!n) {
+        return TYPE_UNIT;
+    }
+    switch (n->kind) {
+    case NODE_INT:
+        return TYPE_INT;
+    case NODE_DOUBLE:
+        return TYPE_DOUBLE;
+    case NODE_STRING:
+        return TYPE_STRING;
+    case NODE_UNIT:
+        return TYPE_UNIT;
+    case NODE_IDENT: {
+        Symbol *s = symtable_find_var(ctx->sym, n->u.ident.name);
+        if (!s) {
+            error_exit(ERR_UNDEFINED, n->line, n->col);
+        }
+        return s->type;
+    }
+    case NODE_UNARY:
+        return infer_node_type_pass(ctx, program, n->u.unary.operand, state, 0);
+    case NODE_BINARY: {
+        TokenType op = n->u.binary.op;
+        Type lt = infer_node_type_pass(ctx, program, n->u.binary.left, state, 0);
+        Type rt = infer_node_type_pass(ctx, program, n->u.binary.right, state, 0);
+        if (op == TOK_LT || op == TOK_LE || op == TOK_GT || op == TOK_GE || op == TOK_EQ || op == TOK_NEQ) {
+            return TYPE_BOOLEAN;
+        }
+        if (lt == TYPE_STRING || rt == TYPE_STRING) {
+            return TYPE_STRING;
+        }
+        if (lt == TYPE_DOUBLE || rt == TYPE_DOUBLE) {
+            return TYPE_DOUBLE;
+        }
+        return TYPE_INT;
+    }
+    case NODE_CALL: {
+        for (int i = 0; i < n->u.call.argc; i++) {
+            infer_node_type_pass(ctx, program, n->u.call.args[i], state, 0);
+        }
+        const char *name = n->u.call.name;
+        if (strcmp(name, "print") == 0) {
+            return TYPE_UNIT;
+        }
+        if (strcmp(name, "readLine") == 0 || strcmp(name, "toStr") == 0 || strcmp(name, "subStr") == 0 ||
+            strcmp(name, "chr") == 0) {
+            return TYPE_STRING;
+        }
+        if (strcmp(name, "readInt") == 0 || strcmp(name, "toInt") == 0 || strcmp(name, "strLength") == 0 ||
+            strcmp(name, "ord") == 0) {
+            return TYPE_INT;
+        }
+        if (strcmp(name, "readDouble") == 0) {
+            return TYPE_DOUBLE;
+        }
+        int idx = find_func_index(program, name);
+        if (idx < 0) {
+            error_exit(ERR_UNDEFINED, n->line, n->col);
+        }
+        return resolve_func_ret_type(ctx, program, idx, state);
+    }
+    case NODE_VAL: {
+        Type init_t = infer_node_type_pass(ctx, program, n->u.val.init, state, 0);
+        if (init_t == TYPE_BOOLEAN || init_t == TYPE_UNKNOWN) {
+            error_exit(ERR_TYPE, n->line, n->col);
+        }
+        Type decl_t = (n->u.val.type != TOK_EOF) ? type_from_token(n->u.val.type) : init_t;
+        if (!symtable_add_var(ctx->sym, n->u.val.name, decl_t, n->u.val.is_mutable != 0, SYM_VAR)) {
+            error_exit(ERR_REDEFINITION, n->line, n->col);
+        }
+        return TYPE_UNIT;
+    }
+    case NODE_ASSIGN:
+        infer_node_type_pass(ctx, program, n->u.assign.value, state, 0);
+        return TYPE_UNIT;
+    case NODE_WHILE:
+        infer_node_type_pass(ctx, program, n->u.while_stmt.cond, state, 0);
+        infer_node_type_pass(ctx, program, n->u.while_stmt.body, state, 0);
+        return TYPE_UNIT;
+    case NODE_RETURN:
+        if (!n->u.ret.value) {
+            error_exit(ERR_SEMANTIC, n->line, n->col);
+        }
+        error_exit(ERR_TYPE, n->line, n->col);
+    case NODE_IF: {
+        infer_node_type_pass(ctx, program, n->u.if_stmt.cond, state, 0);
+        Type tt = infer_node_type_pass(ctx, program, n->u.if_stmt.then_branch, state, is_tail);
+        Type et = infer_node_type_pass(ctx, program, n->u.if_stmt.else_branch, state, is_tail);
+        if (is_tail && (tt != TYPE_UNIT || et != TYPE_UNIT)) {
+            error_exit(ERR_TYPE, n->line, n->col);
+        }
+        return TYPE_UNIT;
+    }
+    case NODE_BLOCK: {
+        symtable_push_scope(ctx->sym);
+        Type last_t = TYPE_UNIT;
+        for (int i = 0; i < n->u.block.count; i++) {
+            int tail = is_tail && (i == n->u.block.count - 1);
+            last_t = infer_node_type_pass(ctx, program, n->u.block.stmts[i], state, tail);
+        }
+        symtable_pop_scope(ctx->sym);
+        return last_t;
+    }
+    default:
+        return TYPE_UNKNOWN;
+    }
+}
+
+static Type resolve_func_ret_type(codegen_ctx *ctx, const node *program, int fn_idx, int *state) {
+    const node *fn = program->u.program.funcs[fn_idx];
+    FuncSymbol *fs = symtable_find_func(ctx->sym, fn->u.func.name);
+    if (state[fn_idx] == 2) {
+        return fs->ret_type;
+    }
+    if (state[fn_idx] == 1) {
+        error_exit(ERR_TYPE, fn->line, fn->col);
+    }
+    if (fn->u.func.ret_type != TOK_EOF) {
+        state[fn_idx] = 2;
+        return fs->ret_type;
+    }
+
+    int *visited = calloc((size_t)program->u.program.count, sizeof(int));
+    if (!visited) {
+        error_exit(ERR_INTERNAL, fn->line, fn->col);
+    }
+    int recursive = node_can_reach(program, fn->u.func.body, fn_idx, visited);
+    free(visited);
+    if (recursive) {
+        error_exit(ERR_TYPE, fn->line, fn->col);
+    }
+
+    state[fn_idx] = 1;
+    symtable_push_scope(ctx->sym);
+    for (int i = 0; i < fn->u.func.param_count; i++) {
+        Type pt = type_from_token(fn->u.func.params[i].type);
+        if (!symtable_add_var(ctx->sym, fn->u.func.params[i].name, pt, false, SYM_PARAM)) {
+            error_exit(ERR_REDEFINITION, fn->line, fn->col);
+        }
+    }
+
+    Type inferred = infer_node_type_pass(ctx, program, fn->u.func.body, state, 1);
+    symtable_pop_scope(ctx->sym);
+
+    if (inferred == TYPE_BOOLEAN || inferred == TYPE_UNKNOWN) {
+        error_exit(ERR_TYPE, fn->line, fn->col);
+    }
+    fs->ret_type = inferred;
+    state[fn_idx] = 2;
+    return inferred;
 }
 
 void generate_code(const node *program) {
@@ -832,15 +1063,17 @@ void generate_code(const node *program) {
         .sym = symtable_init(),
         .label_counter = 0,
         .locals = NULL,
-        .body_buf = NULL,
-        .body_len = 0,
-        .body_cap = 0,
+        .out_buf = {NULL, 0, 0},
+        .body_buf = {NULL, 0, 0},
         .buffering = 0,
     };
 
     const char *main_name = NULL;
     for (int i = 0; i < program->u.program.count; i++) {
         node *fn = program->u.program.funcs[i];
+        if (is_builtin(fn->u.func.name)) {
+            error_exit(ERR_REDEFINITION, fn->line, fn->col);
+        }
         Param *params = NULL;
         if (fn->u.func.param_count > 0) {
             params = malloc((size_t)fn->u.func.param_count * sizeof(Param));
@@ -876,6 +1109,20 @@ void generate_code(const node *program) {
         error_exit(ERR_UNDEFINED, 0, 0);
     }
 
+    if (program->u.program.count > 0) {
+        int *ret_state = calloc((size_t)program->u.program.count, sizeof(int));
+        if (!ret_state) {
+            error_exit(ERR_INTERNAL, 0, 0);
+        }
+        for (int i = 0; i < program->u.program.count; i++) {
+            Type rt = resolve_func_ret_type(&ctx, program, i, ret_state);
+            if (program->u.program.funcs[i]->u.func.is_main && rt != TYPE_UNIT) {
+                error_exit(ERR_TYPE, program->u.program.funcs[i]->line, program->u.program.funcs[i]->col);
+            }
+        }
+        free(ret_state);
+    }
+
     emit(&ctx, ".IFJcode26");
     emit(&ctx, "DEFVAR GF@%%retval");
     emit(&ctx, "DEFVAR GF@%%cond");
@@ -890,6 +1137,11 @@ void generate_code(const node *program) {
         gen_func(&ctx, program->u.program.funcs[i]);
     }
 
-    free(ctx.body_buf);
+    if (ctx.out_buf.len > 0) {
+        fwrite(ctx.out_buf.data, 1, ctx.out_buf.len, stdout);
+    }
+
+    free(ctx.body_buf.data);
+    free(ctx.out_buf.data);
     symtable_free(ctx.sym);
 }
