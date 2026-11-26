@@ -51,7 +51,7 @@ int main(void) {
     parser p = {tokens, (int)ntoks, 0};
     node *program = parse_program(&p);
 
-    codegen_program(program, stdout);
+    generate_code(program);
     fflush(stdout);
 
     for (int i = 0; i < (int)ntoks; i++) {

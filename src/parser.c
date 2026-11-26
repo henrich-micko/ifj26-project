@@ -64,8 +64,7 @@ static void skip_eol(parser *p) {
 }
 
 static int is_type_token(TokenType type) {
-    return type == TOK_KW_INT || type == TOK_KW_DOUBLE || type == TOK_KW_STRING ||
-           type == TOK_KW_UNIT;
+    return type == TOK_KW_INT || type == TOK_KW_DOUBLE || type == TOK_KW_STRING || type == TOK_KW_UNIT;
 }
 
 static TokenType parse_type(parser *p) {
@@ -77,13 +76,10 @@ static TokenType parse_type(parser *p) {
     return tok.type;
 }
 
-
 static node *parse_block(parser *p);
 static node *parse_if(parser *p);
 static node *parse_while(parser *p);
 static node *parse_simple_stmt(parser *p);
-static node *parse_call(parser *p);
-static node *parse_expr_or_call(parser *p);
 
 static void parse_prolog(parser *p) {
     skip_eol(p);
@@ -131,10 +127,14 @@ static param *parse_params(parser *p, int *out_count) {
             params[count].type = type;
             count++;
 
-            if (!match(p, TOK_COMMA)) {
+            if (!check(p, TOK_COMMA)) {
                 break;
             }
+            Token comma_tok = advance(p);
             if (check(p, TOK_RPAREN)) {
+                if (peek(p).pos.line == comma_tok.pos.line) {
+                    syntax_error(peek(p));
+                }
                 break;
             }
         }
@@ -146,9 +146,11 @@ static param *parse_params(parser *p, int *out_count) {
 
 static node *parse_func(parser *p) {
     int is_main = 0;
-    if (match(p, TOK_AT)) {
+    if (check(p, TOK_AT)) {
+        Token at_tok = advance(p);
         Token main_tok = expect(p, TOK_IDENTIFIER);
-        if (!main_tok.str_val || strcmp(main_tok.str_val, "main") != 0) {
+        if (!main_tok.str_val || strcmp(main_tok.str_val, "main") != 0 || main_tok.pos.line != at_tok.pos.line ||
+            main_tok.pos.column != at_tok.pos.column + 1) {
             syntax_error(main_tok);
         }
         is_main = 1;
@@ -176,14 +178,14 @@ static node *parse_func(parser *p) {
         body = parse_block(p);
         expect(p, TOK_DEDENT);
     } else {
-        body = parse_expr_or_call(p);
+        body = parse_expression(p);
         if (!check(p, TOK_EOF)) {
             expect(p, TOK_EOL);
         }
     }
 
-    return node_new_func(name_tok.str_val, params, param_count, ret_type, body, is_main,
-                         def_tok.pos.line, def_tok.pos.column);
+    return node_new_func(name_tok.str_val, params, param_count, ret_type, body, is_main, def_tok.pos.line,
+                         def_tok.pos.column);
 }
 
 static node *parse_block(parser *p) {
@@ -277,31 +279,7 @@ static node *parse_while(parser *p) {
     return node_new_while(cond, body, while_tok.pos.line, while_tok.pos.column);
 }
 
-static node *parse_term(parser *p) {
-    Token tok = peek(p);
-    switch (tok.type) {
-    case TOK_IDENTIFIER:
-        advance(p);
-        return node_new_ident(tok.str_val, tok.pos.line, tok.pos.column);
-    case TOK_INT_LIT:
-        advance(p);
-        return node_new_int(tok.int_val, tok.pos.line, tok.pos.column);
-    case TOK_DOUBLE_LIT:
-        advance(p);
-        return node_new_double(tok.double_val, tok.pos.line, tok.pos.column);
-    case TOK_STRING_LIT:
-        advance(p);
-        return node_new_string(tok.str_val, tok.pos.line, tok.pos.column);
-    case TOK_LPAREN:
-        advance(p);
-        expect(p, TOK_RPAREN);
-        return node_new_unit(tok.pos.line, tok.pos.column);
-    default:
-        syntax_error(tok);
-    }
-}
-
-static node *parse_call(parser *p) {
+node *parse_call(parser *p) {
     Token name_tok = expect(p, TOK_IDENTIFIER);
     expect(p, TOK_LPAREN);
 
@@ -311,7 +289,7 @@ static node *parse_call(parser *p) {
 
     if (!check(p, TOK_RPAREN)) {
         for (;;) {
-            node *arg = parse_term(p);
+            node *arg = parse_expression(p);
             if (argc >= cap) {
                 cap = cap == 0 ? 4 : cap * 2;
                 node **tmp = realloc(args, (size_t)cap * sizeof(node *));
@@ -322,10 +300,14 @@ static node *parse_call(parser *p) {
             }
             args[argc++] = arg;
 
-            if (!match(p, TOK_COMMA)) {
+            if (!check(p, TOK_COMMA)) {
                 break;
             }
+            Token comma_tok = advance(p);
             if (check(p, TOK_RPAREN)) {
+                if (peek(p).pos.line == comma_tok.pos.line) {
+                    syntax_error(peek(p));
+                }
                 break;
             }
         }
@@ -349,42 +331,27 @@ static node *parse_simple_stmt(parser *p) {
         }
 
         expect(p, TOK_ASSIGN);
-        node *init = parse_expr_or_call(p);
+        node *init = parse_expression(p);
         return node_new_val(name_tok.str_val, is_mutable, type, init, tok.pos.line, tok.pos.column);
     }
 
     if (match(p, TOK_KW_RETURN)) {
         node *val = NULL;
-        if (!check(p, TOK_EOL) && !check(p, TOK_SEMICOLON) && !check(p, TOK_DEDENT) &&
-            !check(p, TOK_EOF)) {
-            val = parse_expr_or_call(p);
+        if (!check(p, TOK_EOL) && !check(p, TOK_SEMICOLON) && !check(p, TOK_DEDENT) && !check(p, TOK_EOF)) {
+            val = parse_expression(p);
         }
         return node_new_return(val, tok.pos.line, tok.pos.column);
     }
 
-    if (tok.type == TOK_IDENTIFIER) {
-        Token next = peek_next(p);
-        if (next.type == TOK_ASSIGN) {
-            advance(p);
-            expect(p, TOK_ASSIGN);
-            node *val = parse_expr_or_call(p);
-            return node_new_assign(tok.str_val, val, tok.pos.line, tok.pos.column);
-        }
-        if (next.type == TOK_LPAREN) {
-            return parse_call(p);
-        }
+    if (tok.type == TOK_IDENTIFIER && peek_next(p).type == TOK_ASSIGN) {
+        advance(p);
+        expect(p, TOK_ASSIGN);
+        node *val = parse_expression(p);
+        return node_new_assign(tok.str_val, val, tok.pos.line, tok.pos.column);
     }
 
     return parse_expression(p);
 }
-
-static node *parse_expr_or_call(parser *p) {
-    if (check(p, TOK_IDENTIFIER) && peek_next(p).type == TOK_LPAREN) {
-        return parse_call(p);
-    }
-    return parse_expression(p);
-}
-
 
 node *parse_program(parser *p) {
     Token start = peek(p);
