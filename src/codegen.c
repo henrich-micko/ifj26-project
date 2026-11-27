@@ -1,7 +1,7 @@
 /*
  * IFJ26 compiler, team xsestas00
  * codegen.c: stack-based IFJcode26 code generator
- * Author: xdrtild00 (Daniel Drtil)
+ * Authors: xdrtild00 (Daniel Drtil), xmickoh00 (Henrich Mičko)
  */
 
 #include <stdarg.h>
@@ -184,7 +184,7 @@ static Type infer_type(codegen_ctx *ctx, const node *n) {
         if (strcmp(name, "readInt") == 0 || strcmp(name, "toInt") == 0 || strcmp(name, "strLength") == 0 ||
             strcmp(name, "ord") == 0)
             return TYPE_INT;
-        if (strcmp(name, "readDouble") == 0)
+        if (strcmp(name, "readDouble") == 0 || strcmp(name, "$floor") == 0)
             return TYPE_DOUBLE;
         FuncSymbol *fn = symtable_find_func(ctx->sym, name);
         return fn ? fn->ret_type : TYPE_UNKNOWN;
@@ -294,6 +294,27 @@ static Type gen_builtin_call(codegen_ctx *ctx, const node *call) {
         return TYPE_INT;
     }
 
+    if (strcmp(name, "$floor") == 0) {
+        check_builtin_argc(call, 1);
+        Type t = gen_expr(ctx, call->u.call.args[0]);
+        if (!type_assignable(t, TYPE_DOUBLE)) {
+            error_exit(ERR_PARAMS, call->u.call.args[0]->line, call->u.call.args[0]->col);
+        }
+        if (t == TYPE_INT) {
+            emit(ctx, "INT2FLOATS");
+        }
+        int id = next_label(ctx);
+        emit(ctx, "POPS GF@%%op1");
+        emit(ctx, "FLOAT2INT GF@%%tmp GF@%%op1");
+        emit(ctx, "INT2FLOAT GF@%%op2 GF@%%tmp");
+        emit(ctx, "GT GF@%%tmp GF@%%op2 GF@%%op1");
+        emit(ctx, "JUMPIFEQ $fl_ok_%d GF@%%tmp bool@false", id);
+        emit(ctx, "SUB GF@%%op2 GF@%%op2 float@0x1p+0");
+        emit(ctx, "LABEL $fl_ok_%d", id);
+        emit(ctx, "PUSHS GF@%%op2");
+        return TYPE_DOUBLE;
+    }
+
     if (strcmp(name, "strLength") == 0) {
         check_builtin_argc(call, 1);
         Type t = gen_expr(ctx, call->u.call.args[0]);
@@ -398,7 +419,7 @@ static int is_builtin(const char *name) {
     return strcmp(name, "print") == 0 || strcmp(name, "readLine") == 0 || strcmp(name, "readInt") == 0 ||
            strcmp(name, "readDouble") == 0 || strcmp(name, "toStr") == 0 || strcmp(name, "toInt") == 0 ||
            strcmp(name, "strLength") == 0 || strcmp(name, "subStr") == 0 || strcmp(name, "ord") == 0 ||
-           strcmp(name, "chr") == 0;
+           strcmp(name, "chr") == 0 || strcmp(name, "$floor") == 0;
 }
 
 static Type gen_call_expr(codegen_ctx *ctx, const node *call) {
@@ -528,7 +549,26 @@ static Type gen_expr(codegen_ctx *ctx, const node *expr) {
             emit(ctx, "MULS");
             return res_type;
         case TOK_DIV:
-            emit(ctx, res_type == TYPE_DOUBLE ? "DIVS" : "IDIVS");
+            if (res_type == TYPE_DOUBLE) {
+                emit(ctx, "DIVS");
+            } else {
+                // IDIV rounds towards minus infinity, but Int division in IFJ26 rounds
+                // towards zero, so for an inexact result with operands of opposite signs
+                // the quotient has to be moved up by one.
+                int id = next_label(ctx);
+                emit(ctx, "POPS GF@%%op2");
+                emit(ctx, "POPS GF@%%op1");
+                emit(ctx, "IDIV GF@%%dq GF@%%op1 GF@%%op2");
+                emit(ctx, "MUL GF@%%dr GF@%%dq GF@%%op2");
+                emit(ctx, "SUB GF@%%dr GF@%%op1 GF@%%dr");
+                emit(ctx, "JUMPIFEQ $idiv_done_%d GF@%%dr int@0", id);
+                emit(ctx, "LT GF@%%ds GF@%%op1 int@0");
+                emit(ctx, "LT GF@%%tmp GF@%%op2 int@0");
+                emit(ctx, "JUMPIFEQ $idiv_done_%d GF@%%ds GF@%%tmp", id);
+                emit(ctx, "ADD GF@%%dq GF@%%dq int@1");
+                emit(ctx, "LABEL $idiv_done_%d", id);
+                emit(ctx, "PUSHS GF@%%dq");
+            }
             return res_type;
         case TOK_LT:
             emit(ctx, "LTS");
@@ -954,7 +994,7 @@ static Type infer_node_type_pass(codegen_ctx *ctx, const node *program, const no
             strcmp(name, "ord") == 0) {
             return TYPE_INT;
         }
-        if (strcmp(name, "readDouble") == 0) {
+        if (strcmp(name, "readDouble") == 0 || strcmp(name, "$floor") == 0) {
             return TYPE_DOUBLE;
         }
         int idx = find_func_index(program, name);
@@ -1129,6 +1169,9 @@ void generate_code(const node *program) {
     emit(&ctx, "DEFVAR GF@%%op1");
     emit(&ctx, "DEFVAR GF@%%op2");
     emit(&ctx, "DEFVAR GF@%%tmp");
+    emit(&ctx, "DEFVAR GF@%%dq");
+    emit(&ctx, "DEFVAR GF@%%dr");
+    emit(&ctx, "DEFVAR GF@%%ds");
 
     emit(&ctx, "CALL $fn_%s", main_name);
     emit(&ctx, "EXIT int@0");
