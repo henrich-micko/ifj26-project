@@ -1,7 +1,7 @@
 /*
  * IFJ26 compiler, team xsestas00
  * codegen.c: stack-based IFJcode26 code generator
- * Author: xdrtild00 (Daniel Drtil)
+ * Authors: xdrtild00 (Daniel Drtil), xmickoh00 (Henrich Mičko)
  */
 
 #include <stdarg.h>
@@ -184,7 +184,7 @@ static Type infer_type(codegen_ctx *ctx, const node *n) {
         if (strcmp(name, "readInt") == 0 || strcmp(name, "toInt") == 0 || strcmp(name, "strLength") == 0 ||
             strcmp(name, "ord") == 0)
             return TYPE_INT;
-        if (strcmp(name, "readDouble") == 0)
+        if (strcmp(name, "readDouble") == 0 || strcmp(name, "$floor") == 0)
             return TYPE_DOUBLE;
         FuncSymbol *fn = symtable_find_func(ctx->sym, name);
         return fn ? fn->ret_type : TYPE_UNKNOWN;
@@ -294,6 +294,27 @@ static Type gen_builtin_call(codegen_ctx *ctx, const node *call) {
         return TYPE_INT;
     }
 
+    if (strcmp(name, "$floor") == 0) {
+        check_builtin_argc(call, 1);
+        Type t = gen_expr(ctx, call->u.call.args[0]);
+        if (!type_assignable(t, TYPE_DOUBLE)) {
+            error_exit(ERR_PARAMS, call->u.call.args[0]->line, call->u.call.args[0]->col);
+        }
+        if (t == TYPE_INT) {
+            emit(ctx, "INT2FLOATS");
+        }
+        int id = next_label(ctx);
+        emit(ctx, "POPS GF@%%op1");
+        emit(ctx, "FLOAT2INT GF@%%tmp GF@%%op1");
+        emit(ctx, "INT2FLOAT GF@%%op2 GF@%%tmp");
+        emit(ctx, "GT GF@%%tmp GF@%%op2 GF@%%op1");
+        emit(ctx, "JUMPIFEQ $fl_ok_%d GF@%%tmp bool@false", id);
+        emit(ctx, "SUB GF@%%op2 GF@%%op2 float@0x1p+0");
+        emit(ctx, "LABEL $fl_ok_%d", id);
+        emit(ctx, "PUSHS GF@%%op2");
+        return TYPE_DOUBLE;
+    }
+
     if (strcmp(name, "strLength") == 0) {
         check_builtin_argc(call, 1);
         Type t = gen_expr(ctx, call->u.call.args[0]);
@@ -398,7 +419,7 @@ static int is_builtin(const char *name) {
     return strcmp(name, "print") == 0 || strcmp(name, "readLine") == 0 || strcmp(name, "readInt") == 0 ||
            strcmp(name, "readDouble") == 0 || strcmp(name, "toStr") == 0 || strcmp(name, "toInt") == 0 ||
            strcmp(name, "strLength") == 0 || strcmp(name, "subStr") == 0 || strcmp(name, "ord") == 0 ||
-           strcmp(name, "chr") == 0;
+           strcmp(name, "chr") == 0 || strcmp(name, "$floor") == 0;
 }
 
 static Type gen_call_expr(codegen_ctx *ctx, const node *call) {
@@ -954,7 +975,7 @@ static Type infer_node_type_pass(codegen_ctx *ctx, const node *program, const no
             strcmp(name, "ord") == 0) {
             return TYPE_INT;
         }
-        if (strcmp(name, "readDouble") == 0) {
+        if (strcmp(name, "readDouble") == 0 || strcmp(name, "$floor") == 0) {
             return TYPE_DOUBLE;
         }
         int idx = find_func_index(program, name);

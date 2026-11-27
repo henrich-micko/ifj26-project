@@ -1,7 +1,7 @@
 /*
  * IFJ26 compiler, team xsestas00
  * lexer.c: implementacia lexeru pomocou deterministickeho konecneho automatu 
- * Author: xlastit00 (Tomáš Laštík)
+ * Authors: xlastit00 (Tomáš Laštík), xmickoh00 (Henrich Mičko)
  */
 
 #include "lexer.h"
@@ -70,6 +70,9 @@ void lexer_init(Lexer *lex, FILE *input) {
     lex->pending_div = 0;
     lex->pending_div_line = 0;
     lex->pending_div_column = 0;
+    lex->pending_dot = 0;
+    lex->pending_dot_line = 0;
+    lex->pending_dot_column = 0;
     lex->logical_line_indent = 0;
     lex->eol_from_block_comment = 0;
 }
@@ -378,6 +381,8 @@ static Token read_token(Lexer *lex) {
                 break;
             }
             if (c == '.') {
+                lex->pending_dot_line = lex->line;
+                lex->pending_dot_column = lex->column - 1;
                 state = ST_INT_DOT;
                 break;
             }
@@ -398,14 +403,25 @@ static Token read_token(Lexer *lex) {
             }
 
         case ST_INT_DOT:
-            // int with . must follow digit
+            // a digit after the . makes it a double
             if (is_digit(c)) {
                 lexeme_add(lex, '.');
                 lexeme_add(lex, (char)c);
                 state = ST_FRAC;
                 break;
             }
-            return make_token(TOK_ERROR, line, column);
+            // anything else ends the integer and the . becomes its own token,
+            // so a member access like 5.toString lexes the way Scala reads it
+            unread_char(lex, c);
+            lex->pending_dot = 1;
+            if (lex->lexeme_len > 1 && lex->lexeme[0] == '0') {
+                return make_token(TOK_ERROR, line, column);
+            }
+            {
+                Token t = make_token(TOK_INT_LIT, line, column);
+                t.int_val = strtoll(lex->lexeme, NULL, 10);
+                return t;
+            }
 
         case ST_DOT:
             // . digit is double, . alone is TOK_DOT
@@ -801,6 +817,10 @@ Token lexer_next(Lexer *lex) {
     if (lex->pending_div) {
         lex->pending_div = 0;
         return make_token(TOK_DIV, lex->pending_div_line, lex->pending_div_column);
+    }
+    if (lex->pending_dot) {
+        lex->pending_dot = 0;
+        return make_token(TOK_DOT, lex->pending_dot_line, lex->pending_dot_column);
     }
     Token t = read_token(lex);
     lex->after_eol = (t.type == TOK_EOL);

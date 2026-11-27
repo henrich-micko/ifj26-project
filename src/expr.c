@@ -1,11 +1,12 @@
 /*
  * IFJ26 compiler, team xsestas00
  * expr.c: Implementation of the expression parser
- * Authors: xsestas00 (Šimon Šesták)
+ * Authors: xsestas00 (Šimon Šesták), xmickoh00 (Henrich Mičko)
  */
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "ast.h"
 #include "error.h"
@@ -419,6 +420,39 @@ node *parse_expression(parser *p) {
 
         prec_symbol_t top = top_operator(&ops);
         TokenType ttype = (p->pos < p->ntoks) ? p->tokens[p->pos].type : TOK_EOF;
+
+        // A postfix ".member" wraps the value on top of vals into a built in call.
+        // toString, length and toInt desugar into toStr, strLength and toInt.
+        // floor has no built in behind it, so it gets the internal name "$floor".
+        // expect_operand stays 0, so x.floor.toInt chains with no extra code.
+        if (!expect_operand && ttype == TOK_DOT) {
+            if (p->pos + 1 >= p->ntoks || p->tokens[p->pos + 1].type != TOK_IDENTIFIER)
+                error_exit(2, line, col);
+            if (vals.count < 1)
+                error_exit(2, line, col);
+
+            const char *member = p->tokens[p->pos + 1].str_val;
+            const char *fn;
+            if (strcmp(member, "toString") == 0)
+                fn = "toStr";
+            else if (strcmp(member, "length") == 0)
+                fn = "strLength";
+            else if (strcmp(member, "toInt") == 0)
+                fn = "toInt";
+            else if (strcmp(member, "floor") == 0)
+                fn = "$floor"; // "$" is not an identifier character, so no user name can collide
+            else
+                error_exit(3, line, col);
+
+            node **args = malloc(sizeof(node *));
+            if (!args)
+                error_exit(99, line, col);
+            args[0] = pop_value(&vals);
+            value_stack_push(&vals, node_new_call(fn, args, 1, line, col));
+
+            p->pos += 2; // consume both the dot and the name
+            continue;
+        }
 
         if (expect_operand && ttype == TOK_IDENTIFIER && p->pos + 1 < p->ntoks &&
             p->tokens[p->pos + 1].type == TOK_LPAREN) {

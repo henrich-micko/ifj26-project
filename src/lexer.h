@@ -1,7 +1,7 @@
 /*
  * IFJ26 compiler, team xsestas00
  * lexer.h: definicia struktury a funkcii
- * Author: xlastit00 (Tomáš Laštík)
+ * Authors: xlastit00 (Tomáš Laštík), xmickoh00 (Henrich Mičko)
  */
 
 #ifndef LEXER_H
@@ -28,6 +28,9 @@ typedef struct Lexer {
     int pending_div;
     int pending_div_line;
     int pending_div_column;
+    int pending_dot;
+    int pending_dot_line;
+    int pending_dot_column;
     int logical_line_indent;
     int eol_from_block_comment;
 } Lexer;
