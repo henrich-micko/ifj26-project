@@ -40,6 +40,7 @@ static int next_label(codegen_ctx *ctx) {
     return ctx->label_counter++;
 }
 
+//This helper function has been borrowed from ai codegen that we used for trial submition, but later was completely rewritten
 static void buf_append(str_buf *b, const char *s, size_t n) {
     if (b->len + n + 1 > b->cap) {
         size_t new_cap = b->cap == 0 ? 1024 : b->cap;
@@ -58,6 +59,7 @@ static void buf_append(str_buf *b, const char *s, size_t n) {
     b->data[b->len] = '\0';
 }
 
+//This helper function has been borrowed from ai codegen that we used for trial submition, but later was completely rewritten
 static void emit(codegen_ctx *ctx, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -92,6 +94,7 @@ static void emit(codegen_ctx *ctx, const char *fmt, ...) {
     }
 }
 
+//This helper function has been borrowed from ai codegen that we used for trial submition, but later was completely rewritten
 static void emit_push_string(codegen_ctx *ctx, const char *s) {
     str_buf *dst = ctx->buffering ? &ctx->body_buf : &ctx->out_buf;
     buf_append(dst, "PUSHS string@", 13);
@@ -111,6 +114,7 @@ static void emit_push_string(codegen_ctx *ctx, const char *s) {
     buf_append(dst, "\n", 1);
 }
 
+//Track local variable to emit its DEFVAR in the function prologue
 static void record_local(codegen_ctx *ctx, const char *name, int id) {
     int n = snprintf(NULL, 0, "%s$%d", name, id);
     if (n < 0) {
@@ -140,6 +144,7 @@ static void free_locals(codegen_ctx *ctx) {
     ctx->locals = NULL;
 }
 
+// Quick expression type lookahead without emiting code
 static Type infer_type(codegen_ctx *ctx, const node *n) {
     if (!n) {
         return TYPE_UNKNOWN;
@@ -208,6 +213,7 @@ static void check_builtin_argc(const node *call, int expected) {
     }
 }
 
+//Inline codegen for built-in functions
 static Type gen_builtin_call(codegen_ctx *ctx, const node *call) {
     const char *name = call->u.call.name;
 
@@ -401,6 +407,7 @@ static int is_builtin(const char *name) {
            strcmp(name, "chr") == 0;
 }
 
+//Emit function call and push its return value onto the stack
 static Type gen_call_expr(codegen_ctx *ctx, const node *call) {
     if (is_builtin(call->u.call.name)) {
         return gen_builtin_call(ctx, call);
@@ -427,6 +434,7 @@ static Type gen_call_expr(codegen_ctx *ctx, const node *call) {
     return fn->ret_type;
 }
 
+//Evaluate expression onto the data stack and return its type
 static Type gen_expr(codegen_ctx *ctx, const node *expr) {
     switch (expr->kind) {
     case NODE_INT:
@@ -561,6 +569,7 @@ static Type gen_expr(codegen_ctx *ctx, const node *expr) {
     }
 }
 
+//Emit local val or var declaration and initialize it
 static void gen_val(codegen_ctx *ctx, const node *stmt) {
     Type init_t = gen_expr(ctx, stmt->u.val.init);
     if (init_t == TYPE_BOOLEAN || init_t == TYPE_UNKNOWN) {
@@ -582,6 +591,7 @@ static void gen_val(codegen_ctx *ctx, const node *stmt) {
     emit(ctx, "POPS LF@%s$%d", s->name, s->id);
 }
 
+//Emit assignment to a mutable local variable
 static void gen_assign(codegen_ctx *ctx, const node *stmt) {
     Symbol *s = symtable_find_var(ctx->sym, stmt->u.assign.name);
     if (!s) {
@@ -600,6 +610,7 @@ static void gen_assign(codegen_ctx *ctx, const node *stmt) {
     emit(ctx, "POPS LF@%s$%d", s->name, s->id);
 }
 
+//Emit if-else branching
 static void gen_if(codegen_ctx *ctx, const node *stmt) {
     int id = next_label(ctx);
 
@@ -621,6 +632,7 @@ static void gen_if(codegen_ctx *ctx, const node *stmt) {
     emit(ctx, "LABEL $if_end_%d", id);
 }
 
+//Emit while loop
 static void gen_while(codegen_ctx *ctx, const node *stmt) {
     int id = next_label(ctx);
 
@@ -638,6 +650,7 @@ static void gen_while(codegen_ctx *ctx, const node *stmt) {
     emit(ctx, "LABEL $while_end_%d", id);
 }
 
+//Emit explicit return statement
 static void gen_return(codegen_ctx *ctx, const node *stmt, Type fn_ret_type) {
     if (!stmt->u.ret.value) {
         if (fn_ret_type != TYPE_UNIT) {
@@ -667,6 +680,7 @@ static void gen_return(codegen_ctx *ctx, const node *stmt, Type fn_ret_type) {
     emit(ctx, "RETURN");
 }
 
+//Dispatch statement codegen
 static void gen_stmt(codegen_ctx *ctx, const node *stmt) {
     if (!stmt) {
         return;
@@ -702,6 +716,7 @@ static void gen_stmt(codegen_ctx *ctx, const node *stmt) {
     }
 }
 
+//Emit block of statements
 static void gen_block(codegen_ctx *ctx, const node *block, int new_scope) {
     if (new_scope) {
         symtable_push_scope(ctx->sym);
@@ -714,6 +729,7 @@ static void gen_block(codegen_ctx *ctx, const node *block, int new_scope) {
     }
 }
 
+//Check if all paths end with return
 static int always_returns(const node *n) {
     if (!n) {
         return 0;
@@ -730,6 +746,7 @@ static int always_returns(const node *n) {
     return 0;
 }
 
+//Emit function: buffer body first, then prepend prologue with hoisted DEFVARs
 static void gen_func(codegen_ctx *ctx, const node *func) {
     symtable_push_scope(ctx->sym);
     ctx->locals = NULL;
@@ -901,6 +918,7 @@ static int node_can_reach(const node *program, const node *n, int target_idx, in
 
 static Type resolve_func_ret_type(codegen_ctx *ctx, const node *program, int fn_idx, int *state);
 
+//Infer expression or block type during return-type resolution pass
 static Type infer_node_type_pass(codegen_ctx *ctx, const node *program, const node *n, int *state, int is_tail) {
     if (!n) {
         return TYPE_UNIT;
@@ -1054,6 +1072,7 @@ static Type resolve_func_ret_type(codegen_ctx *ctx, const node *program, int fn_
     return inferred;
 }
 
+//register functions, resolve return types, and emit IFJcode26
 void generate_code(const node *program) {
     if (!program || program->kind != NODE_PROGRAM) {
         error_exit(ERR_INTERNAL, 0, 0);
