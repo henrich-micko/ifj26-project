@@ -549,7 +549,26 @@ static Type gen_expr(codegen_ctx *ctx, const node *expr) {
             emit(ctx, "MULS");
             return res_type;
         case TOK_DIV:
-            emit(ctx, res_type == TYPE_DOUBLE ? "DIVS" : "IDIVS");
+            if (res_type == TYPE_DOUBLE) {
+                emit(ctx, "DIVS");
+            } else {
+                // IDIV rounds towards minus infinity, but Int division in IFJ26 rounds
+                // towards zero, so for an inexact result with operands of opposite signs
+                // the quotient has to be moved up by one.
+                int id = next_label(ctx);
+                emit(ctx, "POPS GF@%%op2");
+                emit(ctx, "POPS GF@%%op1");
+                emit(ctx, "IDIV GF@%%dq GF@%%op1 GF@%%op2");
+                emit(ctx, "MUL GF@%%dr GF@%%dq GF@%%op2");
+                emit(ctx, "SUB GF@%%dr GF@%%op1 GF@%%dr");
+                emit(ctx, "JUMPIFEQ $idiv_done_%d GF@%%dr int@0", id);
+                emit(ctx, "LT GF@%%ds GF@%%op1 int@0");
+                emit(ctx, "LT GF@%%tmp GF@%%op2 int@0");
+                emit(ctx, "JUMPIFEQ $idiv_done_%d GF@%%ds GF@%%tmp", id);
+                emit(ctx, "ADD GF@%%dq GF@%%dq int@1");
+                emit(ctx, "LABEL $idiv_done_%d", id);
+                emit(ctx, "PUSHS GF@%%dq");
+            }
             return res_type;
         case TOK_LT:
             emit(ctx, "LTS");
@@ -1150,6 +1169,9 @@ void generate_code(const node *program) {
     emit(&ctx, "DEFVAR GF@%%op1");
     emit(&ctx, "DEFVAR GF@%%op2");
     emit(&ctx, "DEFVAR GF@%%tmp");
+    emit(&ctx, "DEFVAR GF@%%dq");
+    emit(&ctx, "DEFVAR GF@%%dr");
+    emit(&ctx, "DEFVAR GF@%%ds");
 
     emit(&ctx, "CALL $fn_%s", main_name);
     emit(&ctx, "EXIT int@0");
